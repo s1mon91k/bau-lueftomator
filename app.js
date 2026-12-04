@@ -31,7 +31,13 @@ async function getJSON(url, ms = 25000) {
   try { const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
   finally { clearTimeout(t); }
 }
-async function getText(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); }
+async function getText(url, ms = 20000) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+  try { const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.text(); }
+  finally { clearTimeout(t); }
+}
+/** Bricht ein Versprechen nach ms ab (Schutz gegen hängende Abrufe im Kiosk-Betrieb). */
+const within = (p, ms, msg = 'Zeitüberschreitung') => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
 function distKm(lat, lon) {
   const R = 6371, dLa = (lat - SITE.lat) * Math.PI / 180, dLo = (lon - SITE.lon) * Math.PI / 180;
   const a = Math.sin(dLa / 2) ** 2 + Math.cos(SITE.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180) * Math.sin(dLo / 2) ** 2;
@@ -446,20 +452,24 @@ function renderTips() {
 function renderAll() { renderHeader(); renderHero(); renderPlan(); renderLog(); renderHistory(); renderStations(); }
 
 // ───────────────────────── Laden ─────────────────────────
-let loading = false;
+let loading = false, loadStarted = 0;
 async function refresh() {
-  if (loading) return; loading = true; $('refresh').disabled = true;
+  // Wächter: ein hängender Ladevorgang blockiert nach 2 min nicht mehr.
+  if (loading && now() - loadStarted < 120e3) return;
+  loading = true; loadStarted = now(); $('refresh').disabled = true;
   const jobs = { dwd: loadDWD, osm: loadOSM, sc: loadSC };
   for (const k in jobs) S.status[k] = { state: 'loading' };
   renderHeader();
-  const gistP = loadGist().then(g => { S.gist = g; S.status.home = { state: 'ok' }; }).catch(e => { S.status.home = { state: 'err', msg: e.message }; });
-  const fcP = loadForecast().then(f => { S.forecast = f; }).catch(() => {});
-  const res = await Promise.all(Object.entries(jobs).map(async ([k, fn]) => {
-    try { const l = await fn(); S.status[k] = { state: 'ok', count: l.length }; return l; }
-    catch (e) { S.status[k] = { state: 'err', msg: e.message }; return S.stations.filter(s => s.src === k); }
-  }));
-  await Promise.all([gistP, fcP]);
-  S.stations = res.flat();
+  let pending = false;
+  const redraw = () => { if (pending) return; pending = true; requestAnimationFrame(() => { pending = false; S.updated = now(); renderAll(); }); };
+  const gistP = within(loadGist(), 30e3).then(g => { S.gist = g; S.status.home = { state: 'ok' }; redraw(); }).catch(e => { S.status.home = { state: 'err', msg: e.message }; });
+  const fcP = within(loadForecast(), 30e3).then(f => { S.forecast = f; redraw(); }).catch(() => {});
+  // Jede Quelle ersetzt beim Eintreffen nur ihre eigenen Stationen → Anzeige baut sich schrittweise auf.
+  const srcP = Object.entries(jobs).map(([k, fn]) => within(fn(), 90e3).then(l => {
+    S.status[k] = { state: 'ok', count: l.length };
+    S.stations = S.stations.filter(s => s.src !== k).concat(l); redraw();
+  }).catch(e => { S.status[k] = { state: 'err', msg: e.message }; redraw(); }));
+  await Promise.allSettled([gistP, fcP, ...srcP]);
   S.updated = now();
   renderAll();
   loading = false; $('refresh').disabled = false;
