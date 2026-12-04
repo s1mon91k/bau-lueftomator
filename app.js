@@ -347,9 +347,14 @@ function renderHero() {
   $('heroSub').textContent = `Raum: ${i.name} · Grün = Fenster zu · Gelb = lohnt sich · Rot = dringend lüften`;
   for (const el of $('light').children) { const on = +el.dataset.l === lvl; el.className = on ? 'on' + (lvl === 2 ? ' blink' : '') : ''; el.style.setProperty('--c', LEVEL[+el.dataset.l].color); }
   const hl = $('headline'); hl.textContent = L.head; hl.style.color = L.color;
-  $('message').textContent = lvl === 2 ? `Die Außenluft ist deutlich trockener als die Luft im Bau. Jeder Kubikmeter Luftaustausch trägt rund ${n(delta)} g Wasser hinaus – bei ${n(i.volume, 0)} m³ etwa ${n(i.volume * delta / 1000)} L pro kompletten Luftwechsel.`
+  const liters = i.volume * delta * st.efficiency / 1000;
+  const base = lvl === 2 ? `Die Außenluft ist deutlich trockener als die Luft im Bau. Jeder Kubikmeter Luftaustausch trägt rund ${n(delta)} g Wasser hinaus.`
     : lvl === 1 ? 'Die Außenluft ist etwas trockener. Lüften trocknet, aber nur mäßig – kurz querlüften oder vorher heizen.'
     : delta < 0 ? 'Die Außenluft enthält mehr Wasser als die Innenluft. Lüften würde den Rohbau befeuchten.' : 'Kaum Unterschied zwischen innen und außen. Lüften bringt jetzt praktisch keine Trocknung.';
+  const est = Math.abs(liters) < .05 ? 'Eine Stoßlüftung jetzt bringt praktisch kein Wasser hinaus.'
+    : liters > 0 ? `Eine Stoßlüftung jetzt holt rund ${n(liters)} L Wasser aus dem Bau.`
+    : `Eine Stoßlüftung jetzt würde rund ${n(-liters)} L Wasser in den Bau bringen.`;
+  $('message').innerHTML = `${esc(base)}<br><b class="liters" style="color:${liters > .05 ? C.accent : liters < -.05 ? C.red : C.dim}">${esc(est)}</b> <span class="faint small">(${n(i.volume, 0)} m³ × ${n(delta)} g/m³ × ${n(st.efficiency * 100, 0)} % Luftaustausch)</span>`;
   $('delta').textContent = sg(delta) + ' g/m³';
   const lo = Math.min(-2, Math.floor(st.moderate - 1.5)), hi = Math.max(6, Math.ceil(st.ventilate + 3)), px = v => (Math.min(Math.max(v, lo), hi) - lo) / (hi - lo) * 100;
   $('scale').innerHTML = `<div class="bar"><div class="seg3" style="left:0;width:${px(st.moderate)}%;background:${C.green}5a"></div><div class="seg3" style="left:${px(st.moderate)}%;width:${px(st.ventilate) - px(st.moderate)}%;background:${C.yellow}5a"></div><div class="seg3" style="left:${px(st.ventilate)}%;right:0;background:${C.red}73"></div><div class="mk" style="left:calc(${px(delta)}% - 1px)"></div></div><div class="lab"><span>${sg(lo, 0)}</span><span>GELB ≥ ${n(st.moderate)} · ROT ≥ ${n(st.ventilate)}</span><span>${sg(hi, 0)}</span></div>`;
