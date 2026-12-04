@@ -276,7 +276,7 @@ function drawChart(el) {
   if (!xs.length) { el.innerHTML = `<div class="empty">${esc(sp.empty || 'Keine Daten')}</div>`; return; }
   const x0 = sp.xMin ?? Math.min(...xs), x1 = sp.xMax ?? Math.max(...xs);
   let y0 = sp.yMin ?? Math.min(...ys), y1 = sp.yMax ?? Math.max(...ys); if (y1 - y0 < .5) { y0 -= .5; y1 += .5; }
-  const pad = sp.yMin == null ? (y1 - y0) * .08 : 0; y0 -= pad; y1 += sp.yMax == null ? pad : 0;
+  const yPad = sp.yMin == null ? (y1 - y0) * .08 : 0; y0 -= yPad; y1 += sp.yMax == null ? yPad : 0;
   const X = v => L + (v - x0) / (x1 - x0 || 1) * (W - L - R), Y = v => T + (1 - (v - y0) / (y1 - y0 || 1)) * (Hh - T - B);
   let g = '';
   if (!sp.bare) {
@@ -449,7 +449,8 @@ function renderTips() {
   ].map(([t, d]) => `<li><div><b>${esc(t)}</b>${esc(d)}</div></li>`).join('');
 }
 
-function renderAll() { renderHeader(); renderHero(); renderPlan(); renderLog(); renderHistory(); renderStations(); renderModal(); }
+// Jeder Bereich für sich: ein Fehler in einem Teil legt die übrigen nicht lahm.
+function renderAll() { for (const f of [renderHeader, renderHero, renderPlan, renderLog, renderHistory, renderStations, renderModal]) { try { f(); } catch (e) { console.error(f.name, e); } } }
 
 // ───────────────────────── Verlauf-Dialog (außen) ─────────────────────────
 const M = { id: null, hours: 48 };
