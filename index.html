@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bau Lüftomator</title>
+<meta name="description" content="Lüftungs-Ampel für die Rohbau-Trocknung in 46354 Südlohn – echte Messwerte von DWD, openSenseMap und Sensor.Community.">
+<meta name="theme-color" content="#0c0e11">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img src="icon.svg" alt="" width="34" height="34">
+    <div>
+      <h1>Bau Lüftomator</h1>
+      <p class="mono faint">46354 SÜDLOHN · 51.94°N 6.87°E · ROHBAU-TROCKNUNG</p>
+    </div>
+  </div>
+  <div class="status mono" id="status"></div>
+  <div class="upd mono">
+    <div id="updated">LADE …</div>
+    <div class="faint" id="stationcount"></div>
+  </div>
+  <button class="btn sec icon" id="refresh" title="Aktualisieren" aria-label="Aktualisieren">↻</button>
+</header>
+
+<main>
+  <section class="panel hero" id="hero">
+    <div class="ph">
+      <div class="ch"><span class="ci">≋</span><div><h2>Lüftungs-Ampel</h2><p id="heroSub">Grün = Fenster zu · Gelb = lohnt sich · Rot = dringend lüften</p></div></div>
+      <label class="ref mono">REF:
+        <select id="refSel" aria-label="Außen-Referenz"></select>
+      </label>
+    </div>
+    <div class="herogrid">
+      <div class="light" id="light" aria-label="Ampel">
+        <i data-l="2"></i><i data-l="1"></i><i data-l="0"></i>
+      </div>
+      <div class="verdict">
+        <div class="headline" id="headline">Lade Messwerte …</div>
+        <p class="msg" id="message">Abfrage von DWD-Stationen, openSenseMap und Sensor.Community im Umkreis von 20 km um Südlohn.</p>
+        <div class="delta"><span class="mono big2" id="delta">–</span><span class="mono faint small">Δ ABS. FEUCHTE INNEN − AUSSEN</span></div>
+        <div class="scale" id="scale"></div>
+      </div>
+      <div class="bigblock" id="outBlock"></div>
+      <div class="bigblock indoor" id="inBlock"></div>
+    </div>
+    <div class="inset table" id="cmp"></div>
+    <ul class="hints" id="hints"></ul>
+  </section>
+
+  <section class="panel">
+    <div class="ph">
+      <div class="ch"><span class="ci">▦</span><div><h2>Lüftungsplaner · 48 h</h2><p id="planSub">Simulation: ohne Lüften steigt die Innenfeuchte wieder an. Gelüftet wird, sobald die Ampel rot ist (dringend).</p></div></div>
+      <span class="tag mono">AUSSEN: MODELL · OPEN-METEO</span>
+    </div>
+    <div class="inset metrics" id="planMetrics"></div>
+    <p class="mono dim small" id="planList"></p>
+    <div class="fig" id="planChart" style="height:240px"></div>
+    <div class="strip" id="planStrip"></div>
+    <div class="legend mono" id="planLegend"></div>
+  </section>
+
+  <div class="two">
+    <section class="panel">
+      <div class="ph">
+        <div class="ch"><span class="ci">☰</span><div><h2>Lüftungs-Log</h2><p id="logSub">Automatisch erkannt: abs. Feuchte im Bau fällt schlagartig</p></div></div>
+      </div>
+      <div class="inset metrics" id="logMetrics"></div>
+      <div class="fig" id="logBars" style="height:100px"></div>
+      <div id="logTable"></div>
+      <p class="faint small">Wasser ≈ Luftvolumen × Feuchteabfall + Nachverdunstung aus Bauteilen während der Lüftung (aus dem Anstieg davor). Schätzung.</p>
+    </section>
+
+    <section class="panel">
+      <div class="ph">
+        <div class="ch"><span class="ci">↗</span><div><h2>Verlauf Bau</h2><p id="histSub">Apple Home, alle 5 min</p></div></div>
+        <div class="seg mono" id="histRange"></div>
+      </div>
+      <div class="inset metrics" id="histMetrics"></div>
+      <h3 class="mono">ABSOLUTE FEUCHTE [g/m³] · INNEN VS. AUSSEN</h3>
+      <div class="fig" id="hAH" style="height:200px"></div>
+      <h3 class="mono">RELATIVE FEUCHTE INNEN [%]</h3>
+      <div class="fig" id="hRH" style="height:150px"></div>
+      <h3 class="mono">TEMPERATUR INNEN [°C]</h3>
+      <div class="fig" id="hT" style="height:150px"></div>
+    </section>
+  </div>
+
+  <section>
+    <div class="ph sect">
+      <div class="ch"><span class="ci">⌖</span><div><h2>Messstationen im Umkreis</h2><p>Tatsächlich gemessene Werte · 20 km um Südlohn · Antippen = als Ampel-Referenz verwenden</p></div></div>
+      <div class="seg mono" id="srcFilter"></div>
+    </div>
+    <div class="grid" id="stations"></div>
+  </section>
+
+  <section class="panel">
+    <div class="ch"><span class="ci">i</span><div><h2>Rohbau richtig trocknen</h2></div></div>
+    <ol class="tips" id="tips"></ol>
+  </section>
+</main>
+
+<footer class="mono faint">
+  <p>QUELLEN Messwerte: DWD via <a href="https://brightsky.dev">Bright Sky</a> (CC BY 4.0) · <a href="https://opensensemap.org">openSenseMap</a> (PDDL) · <a href="https://sensor.community">Sensor.Community</a> (DbCL) — Prognose: <a href="https://open-meteo.com">Open-Meteo.com</a> (CC BY 4.0), Modell, nicht gemessen. Bau-Werte: Apple Home über die Bau-Lüftomator-Mac-App.</p>
+  <p>Alle Empfehlungen sind Richtwerte. Vor Belagsverlegung Estrichfeuchte per CM-Messung prüfen lassen.</p>
+</footer>
+<div class="tip mono" id="tooltip" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

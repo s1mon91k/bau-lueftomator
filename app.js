@@ -1,0 +1,485 @@
+{
+'use strict';
+// ───────────────────────── Konfiguration ─────────────────────────
+const SITE = { lat: 51.9436, lon: 6.8664, name: 'Südlohn' };
+const RADIUS_KM = 20, HISTORY_DAYS = 2;
+const GIST = { user: 's1mon91k', id: '7433e58e9ecf1b984d3b523854f375d6', file: 'bau-lueftomator.json' };
+const DEF = { ventilate: 2.0, moderate: 0.8, equilibriumRH: 85, tauHours: 8, minGapHours: 3, efficiency: 0.7 };
+const C = { red: '#f5433d', yellow: '#d9a340', green: '#4dba7a', accent: '#6cb4d4', out: '#c3c8cf', text: '#e3e5e8', dim: '#8c929a', faint: '#5b616a', stroke: '#252a30', stroke2: '#3a4048', grid: 'rgba(255,255,255,.05)' };
+const LEVEL = [
+  { key: 0, color: C.green, head: 'Fenster zu lassen', short: 'Fenster zu' },
+  { key: 1, color: C.yellow, head: 'Lüften lohnt sich', short: 'Lohnt sich' },
+  { key: 2, color: C.red, head: 'Dringend lüften!', short: 'Dringend' },
+];
+const SRC = { dwd: { code: 'DWD', title: 'Amtliche Messstation (DWD)' }, osm: { code: 'OSM', title: 'senseBox / openSenseMap' }, sc: { code: 'SC', title: 'Sensor.Community' } };
+
+// ───────────────────────── Helfer ─────────────────────────
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const n = (v, d = 1) => Number(v).toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
+const sg = (v, d = 1) => (v >= 0 ? '+' : '−') + n(Math.abs(v), d);
+const pad = x => String(x).padStart(2, '0');
+const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+const tm = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const dt = d => `${pad(d.getDate())}.${pad(d.getMonth() + 1)}. ${tm(d)}`;
+const wdt = d => `${WD[d.getDay()]} ${tm(d)}`;
+const now = () => Date.now();
+const H = 3600e3;
+const store = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+async function getJSON(url, ms = 25000) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+  try { const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+async function getText(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); }
+function distKm(lat, lon) {
+  const R = 6371, dLa = (lat - SITE.lat) * Math.PI / 180, dLo = (lon - SITE.lon) * Math.PI / 180;
+  const a = Math.sin(dLa / 2) ** 2 + Math.cos(SITE.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180) * Math.sin(dLo / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+const median = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+// ───────────────────────── Physik ─────────────────────────
+const svp = t => 6.112 * Math.exp(17.62 * t / (243.12 + t));
+const AH = (t, rh) => 216.7 * (Math.max(0, Math.min(rh, 100)) / 100 * svp(t)) / (273.15 + t);
+const dew = (t, rh) => { const r = Math.max(Math.min(rh, 100), .5), g = Math.log(r / 100) + 17.62 * t / (243.12 + t); return 243.12 * g / (17.62 - g); };
+const rhFrom = (t, ah) => 100 * ah / AH(t, 100);
+const rd = (date, t, h) => ({ date, t, h, ah: AH(t, h), dp: dew(t, h) });
+function bucket(rs, sec) {
+  const m = new Map();
+  for (const r of rs) { const k = Math.floor(r.date / 1000 / sec); const b = m.get(k) || { t: 0, h: 0, n: 0 }; b.t += r.t; b.h += r.h; b.n++; m.set(k, b); }
+  return [...m.keys()].sort((a, b) => a - b).map(k => { const b = m.get(k); return rd((k + .5) * sec * 1000, b.t / b.n, b.h / b.n); });
+}
+
+// ───────────────────────── Zustand ─────────────────────────
+const S = {
+  stations: [], forecast: [], gist: null, status: {}, updated: null,
+  ref: store.get('ref', 'auto'), filter: null, histHours: store.get('histHours', 72),
+};
+const settings = () => Object.assign({}, DEF, S.gist?.settings || {});
+
+// ───────────────────────── Datenquellen ─────────────────────────
+async function loadDWD() {
+  const src = await getJSON(`https://api.brightsky.dev/sources?lat=${SITE.lat}&lon=${SITE.lon}&max_dist=${RADIUS_KM * 1000}`);
+  const cutoff = now() - 36 * H, groups = new Map();
+  for (const s of src.sources) {
+    if (s.observation_type === 'forecast' || !s.dwd_station_id || new Date(s.last_record) < cutoff) continue;
+    (groups.get(s.dwd_station_id) || groups.set(s.dwd_station_id, []).get(s.dwd_station_id)).push(s);
+  }
+  const from = new Date(now() - HISTORY_DAYS * 86400e3).toISOString(), to = new Date(now() + H).toISOString();
+  const res = await Promise.all([...groups].map(async ([id, ss]) => {
+    try {
+      const nice = ss.find(s => s.observation_type === 'synop' || s.observation_type === 'historical') || ss[0];
+      const [hist, cur] = await Promise.all([
+        getJSON(`https://api.brightsky.dev/weather?dwd_station_id=${id}&date=${from}&last_date=${to}`),
+        getJSON(`https://api.brightsky.dev/current_weather?dwd_station_id=${id}`).catch(() => null)]);
+      const obs = new Set(hist.sources.filter(s => s.observation_type !== 'forecast').map(s => s.id));
+      const history = hist.weather.filter(w => obs.has(w.source_id) && w.temperature != null && w.relative_humidity != null && new Date(w.timestamp) <= now())
+        .map(w => rd(+new Date(w.timestamp), w.temperature, w.relative_humidity));
+      let latest = history.at(-1);
+      const c = cur?.weather, fb = c?.fallback_source_ids || {};
+      if (c && c.temperature != null && c.relative_humidity != null && !fb.temperature && !fb.relative_humidity) {
+        const r = rd(+new Date(c.timestamp), c.temperature, c.relative_humidity);
+        if (!latest || r.date > latest.date) { latest = r; history.push(r); }
+      }
+      if (!latest) return null;
+      const name = nice.station_name === nice.station_name.toUpperCase() ? nice.station_name.toLowerCase().replace(/(^|[\s/-])\S/g, m => m.toUpperCase()) : nice.station_name;
+      return { id: 'dwd-' + id, src: 'dwd', name, lat: nice.lat, lon: nice.lon, detail: 'DWD ' + id, latest, history };
+    } catch { return null; }
+  }));
+  return res.filter(Boolean);
+}
+
+async function loadOSM() {
+  const boxes = await getJSON(`https://api.opensensemap.org/boxes?near=${SITE.lon},${SITE.lat}&maxDistance=${RADIUS_KM * 1000}&exposure=outdoor&full=true`);
+  const cutoff = now() - 3 * H, from = new Date(now() - HISTORY_DAYS * 86400e3).toISOString(), to = new Date(now() + 600e3).toISOString();
+  const out = await Promise.all(boxes.map(async b => {
+    const ss = b.sensors || [], lc = s => s.title.toLowerCase();
+    const temp = ss.find(s => lc(s).includes('temp') && !/boden|wasser|soil/.test(lc(s)));
+    const hum = ss.find(s => /feucht|humid/.test(lc(s)) && !/boden|soil/.test(lc(s)));
+    const lm = temp?.lastMeasurement, hm = hum?.lastMeasurement;
+    if (!temp || !hum || !lm?.createdAt || !hm || new Date(lm.createdAt) < cutoff) return null;
+    let history = [];
+    try {
+      const [td, hd] = await Promise.all([temp, hum].map(s => getJSON(`https://api.opensensemap.org/boxes/${b._id}/data/${s._id}?from-date=${from}&to-date=${to}&format=json`)));
+      const series = pts => { const m = new Map(); for (const p of pts) { const k = Math.floor(+new Date(p.createdAt) / 600e3); (m.get(k) || m.set(k, []).get(k)).push(+p.value); } return m; };
+      const ts = series(td), hs = series(hd);
+      for (const k of [...ts.keys()].filter(k => hs.has(k)).sort((a, b) => a - b)) {
+        const t = ts.get(k).reduce((a, b) => a + b) / ts.get(k).length, h = hs.get(k).reduce((a, b) => a + b) / hs.get(k).length;
+        if (t > -40 && t < 60 && h >= 0 && h <= 100.5) history.push(rd((k + .5) * 600e3, t, Math.min(h, 100)));
+      }
+    } catch {}
+    const latest = rd(+new Date(lm.createdAt), +lm.value, Math.min(+hm.value, 100));
+    const c = b.currentLocation.coordinates;
+    return { id: 'osm-' + b._id, src: 'osm', name: b.name, lat: c[1], lon: c[0], detail: b.model || 'senseBox', latest, history };
+  }));
+  return out.filter(Boolean);
+}
+
+async function loadSC() {
+  const data = await getJSON(`https://data.sensor.community/airrohr/v1/filter/area=${SITE.lat},${SITE.lon},${RADIUS_KM}`);
+  const by = new Map();
+  for (const e of data) {
+    if (+e.location?.indoor === 1) continue;
+    const v = {}; for (const x of e.sensordatavalues || []) v[x.value_type] = parseFloat(x.value);
+    const d = +new Date(e.timestamp.replace(' ', 'T') + 'Z');
+    if (!(v.temperature > -40 && v.temperature < 60 && v.humidity >= 0 && v.humidity <= 100.5)) continue;
+    const prev = by.get(e.sensor.id);
+    if (!prev || prev.latest.date < d) by.set(e.sensor.id, { e, latest: rd(d, v.temperature, Math.min(v.humidity, 100)) });
+  }
+  const day = new Date(now() - 86400e3).toISOString().slice(0, 10);
+  return Promise.all([...by].map(async ([id, { e, latest }]) => {
+    const type = e.sensor.sensor_type.name;
+    let history = [];
+    try {
+      const csv = await getText(`https://archive.sensor.community/${day}/${day}_${type.toLowerCase()}_sensor_${id}.csv`);
+      const [head, ...lines] = csv.trim().split(/\r?\n/); const hd = head.split(';');
+      const ti = hd.indexOf('timestamp'), tt = hd.indexOf('temperature'), hh = hd.indexOf('humidity');
+      if (ti >= 0 && tt >= 0 && hh >= 0) history = bucket(lines.map(l => l.split(';')).map(c => ({ date: +new Date(c[ti] + 'Z'), t: +c[tt], h: Math.min(+c[hh], 100) }))
+        .filter(r => r.t > -40 && r.t < 60 && r.h >= 0 && !isNaN(r.date)), 600);
+    } catch {}
+    history.push(latest);
+    return { id: 'sc-' + id, src: 'sc', name: 'Sensor ' + id, lat: +e.location.latitude, lon: +e.location.longitude, detail: type, latest, history };
+  }));
+}
+
+async function loadForecast() {
+  const r = await getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${SITE.lat}&longitude=${SITE.lon}&hourly=temperature_2m,relative_humidity_2m,precipitation_probability&forecast_days=4&timezone=UTC`);
+  const h = r.hourly, start = now() - H, end = now() + 48 * H;
+  return h.time.map((t, i) => ({ date: +new Date(t + 'Z'), t: h.temperature_2m[i], h: h.relative_humidity_2m[i], p: h.precipitation_probability?.[i] }))
+    .filter(p => p.date >= start && p.date <= end && p.t != null && p.h != null).map(p => ({ ...p, ah: AH(p.t, p.h) }));
+}
+
+async function loadGist() {
+  try {
+    const g = await getJSON(`https://api.github.com/gists/${GIST.id}`);
+    return JSON.parse(g.files[GIST.file].content);
+  } catch {
+    return JSON.parse(await getText(`https://gist.githubusercontent.com/${GIST.user}/${GIST.id}/raw/${GIST.file}?t=${now()}`));
+  }
+}
+
+// ───────────────────────── Logik ─────────────────────────
+const fresh = s => now() - s.latest.date < 3 * H;
+function plausibility() {
+  const dwd = S.stations.filter(s => s.src === 'dwd' && fresh(s)).map(s => s.latest), out = {};
+  const bT = dwd.length ? median(dwd.map(r => r.t)) : null, bA = dwd.length ? median(dwd.map(r => r.ah)) : null;
+  for (const s of S.stations) {
+    if (s.src === 'dwd') continue; const r = s.latest;
+    if (bT != null && Math.abs(r.t - bT) > 4) out[s.id] = { kind: 'out', text: `Temperatur weicht ${sg(r.t - bT)} K vom DWD-Mittel ab – Sensor evtl. an Hauswand oder in der Sonne.` };
+    else if (bA != null && Math.abs(r.ah - bA) > 2.5) out[s.id] = { kind: 'out', text: `Abs. Feuchte weicht ${sg(r.ah - bA)} g/m³ vom DWD-Mittel ab.` };
+    else if (r.h >= 99) out[s.id] = { kind: 'sat', text: 'Feuchtesensor zeigt ≥ 99 % – günstige Sensoren gehen bei Nebel oft in Sättigung.' };
+  }
+  return out;
+}
+function outdoorRef() {
+  const issues = plausibility(), usable = S.stations.filter(s => fresh(s) && !issues[s.id]);
+  if (S.ref === 'median') {
+    const p = usable.map(s => s.latest); if (!p.length) return null;
+    const t = median(p.map(r => r.t)), ah = median(p.map(r => r.ah));
+    return { t, h: Math.min(100, rhFrom(t, ah)), ah, dp: dew(t, Math.min(100, rhFrom(t, ah))), date: Math.max(...p.map(r => r.date)), label: `Median aus ${p.length} Stationen`, id: null };
+  }
+  let s = S.stations.find(x => x.id === S.ref && fresh(x));
+  if (!s) s = [...usable].filter(x => x.src === 'dwd').sort((a, b) => distKm(a.lat, a.lon) - distKm(b.lat, b.lon))[0]
+    || [...usable].sort((a, b) => distKm(a.lat, a.lon) - distKm(b.lat, b.lon))[0];
+  if (!s) return null;
+  return { ...s.latest, label: `${s.name} · ${n(distKm(s.lat, s.lon))} km`, id: s.id };
+}
+function levelOf(delta, tOut, st) {
+  let l = delta >= st.ventilate ? 2 : delta >= Math.min(st.moderate, st.ventilate - .1) ? 1 : 0;
+  if (l === 2 && tOut < -10) l = 1;
+  return l;
+}
+function indoor() {
+  const g = S.gist; if (!g?.room) return null;
+  const entries = (g.entries || []).map(e => ({ date: e[0] * 1000, t: e[1], h: e[2], ah: AH(e[1], e[2]), out: e[3] })).sort((a, b) => a.date - b.date);
+  return { ...g.room, ah: AH(g.room.temperature, g.room.humidity), dp: dew(g.room.temperature, g.room.humidity), entries, last: g.room.lastReading ? +new Date(g.room.lastReading) : (entries.at(-1)?.date ?? null) };
+}
+function hints(o, i, lvl, delta) {
+  const out = [], warmed = rhFrom(i.temperature, o.ah);
+  if (delta > 0) out.push([lvl === 0 ? C.dim : C.green, '↯', `Außenluft auf ${n(i.temperature)} °C erwärmt hätte nur ${n(warmed, 0)} % rel. Feuchte.`]);
+  if (o.t < 0) out.push([C.yellow, '❄', 'Frost draußen: nur kurz & kräftig querlüften (5–10 min). Frischen Estrich und Leitungen nicht auskühlen lassen.']);
+  else if (o.t < 8 && lvl >= 1) out.push([C.dim, '♨', 'Kalte Luft nimmt erwärmt viel Wasser auf: Heizen + Stoßlüften im Wechsel beschleunigt die Trocknung deutlich.']);
+  if (i.humidity >= 80) out.push([C.red, '!', `Innen ${n(i.humidity, 0)} % rF – Schimmelgefahr an kalten Bauteilen. Taupunkt innen: ${n(i.dp)} °C.`]);
+  if (o.dp >= i.temperature - 2 && delta < 0) out.push([C.red, '!', `Tauwassergefahr: Außen-Taupunkt ${n(o.dp)} °C liegt nahe der Innentemperatur.`]);
+  if (i.temperature < 5) out.push([C.yellow, '!', 'Unter 5 °C innen trocknet praktisch nichts – Bautrockner oder Heizung einsetzen.']);
+  if (i.last && now() - i.last > 45 * 60e3) out.push([C.yellow, '◷', `Bau-Werte sind von ${dt(new Date(i.last))} – läuft die Mac-App?`]);
+  if (now() - o.date > 3 * H) out.push([C.yellow, '◷', 'Außenwert ist älter als 3 h.']);
+  return out;
+}
+function riseRate(entries) {
+  const pts = entries.filter(e => e.date > now() - 3 * H);
+  if (pts.length < 4 || pts.at(-1).date - pts[0].date < 1.5 * H) return null;
+  for (let k = 1; k < pts.length; k++) if (pts[k].ah < pts[k - 1].ah - .4) return null;
+  const xs = pts.map(p => (p.date - pts[0].date) / H), ys = pts.map(p => p.ah);
+  const mx = xs.reduce((a, b) => a + b) / xs.length, my = ys.reduce((a, b) => a + b) / ys.length;
+  const num = xs.reduce((a, x, k) => a + (x - mx) * (ys[k] - my), 0), den = xs.reduce((a, x) => a + (x - mx) ** 2, 0);
+  return den > 0 ? num / den : null;
+}
+function simulate(fc, i, st) {
+  const eqBase = AH(i.temperature, st.equilibriumRH);
+  let tau = st.tauHours; const rate = riseRate(i.entries);
+  if (rate > .02 && eqBase - i.ah > .2) tau = Math.min(Math.max((eqBase - i.ah) / rate, 1), 72);
+  const eq = Math.max(eqBase, i.ah), decay = Math.exp(-1 / Math.max(tau, .5));
+  let ah = i.ah, since = 1e9; const out = [];
+  fc.forEach((p, k) => {
+    if (k > 0) { ah = eq - (eq - ah) * decay; since++; }
+    const d = ah - p.ah, lvl = levelOf(d, p.t, st);
+    let after = null;
+    if (lvl === 2 && since >= st.minGapHours) after = p.ah + (ah - p.ah) * (1 - st.efficiency);
+    out.push({ ...p, inAH: ah, after, d, lvl });
+    if (after != null) { ah = after; since = 0; }
+  });
+  return { slots: out, tau, rate };
+}
+function detectVents(e, vol, fallbackRise = .1) {
+  const ev = []; let i = 0;
+  while (i < e.length - 1) {
+    const a = e[i], b = e[i + 1];
+    if (b.date - a.date > 20 * 60e3 || a.ah - b.ah < .25) { i++; continue; }
+    let j = i + 1, mi = i + 1;
+    while (j + 1 < e.length && e[j + 1].date - e[j].date <= 20 * 60e3 && e[j + 1].ah <= e[mi].ah + .05 && e[j + 1].date - a.date <= 3 * H) { j++; if (e[j].ah < e[mi].ah) mi = j; }
+    const lo = e[mi], drop = a.ah - lo.ah;
+    if (drop >= .6) {
+      const hrs = Math.max(lo.date - a.date, 5 * 60e3) / H;
+      const win = e.slice(0, i).filter(x => x.date >= a.date - 2 * H);
+      let rise = fallbackRise;
+      if (win.length && a.date - win[0].date >= 45 * 60e3) { const r = (a.ah - win[0].ah) / ((a.date - win[0].date) / H); if (r > 0) rise = Math.min(r, 1); }
+      const air = vol * drop / 1000, evap = vol * rise * hrs / 1000;
+      ev.push({ start: a.date, end: lo.date, a, lo, drop, air, evap, liters: air + evap });
+    }
+    i = Math.max(mi, i + 1);
+  }
+  return ev;
+}
+
+// ───────────────────────── SVG-Diagramme ─────────────────────────
+const charts = new Map();
+function chart(el, spec) { el._spec = spec; if (!charts.has(el)) { const ro = new ResizeObserver(() => drawChart(el)); ro.observe(el); charts.set(el, ro); } drawChart(el); }
+function niceTicks(lo, hi, cnt = 4) {
+  const span = hi - lo || 1, step0 = span / cnt, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= step0) || step0;
+  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(6)); return out;
+}
+function drawChart(el) {
+  const sp = el._spec; if (!sp) return;
+  const W = el.clientWidth, Hh = el.clientHeight; if (!W || !Hh) return;
+  const L = sp.bare ? 0 : 34, R = sp.bare ? 0 : 6, T = sp.bare ? 3 : 14, B = sp.bare ? 3 : 18;
+  const xs = sp.series.flatMap(s => s.pts.map(p => p[0]));
+  const ys = sp.series.flatMap(s => s.pts.map(p => p[1])).concat((sp.hrules || []).map(r => r.y));
+  if (!xs.length) { el.innerHTML = `<div class="empty">${esc(sp.empty || 'Keine Daten')}</div>`; return; }
+  const x0 = sp.xMin ?? Math.min(...xs), x1 = sp.xMax ?? Math.max(...xs);
+  let y0 = sp.yMin ?? Math.min(...ys), y1 = sp.yMax ?? Math.max(...ys); if (y1 - y0 < .5) { y0 -= .5; y1 += .5; }
+  const pad = sp.yMin == null ? (y1 - y0) * .08 : 0; y0 -= pad; y1 += sp.yMax == null ? pad : 0;
+  const X = v => L + (v - x0) / (x1 - x0 || 1) * (W - L - R), Y = v => T + (1 - (v - y0) / (y1 - y0 || 1)) * (Hh - T - B);
+  let g = '';
+  if (!sp.bare) {
+    for (const v of niceTicks(y0, y1, Hh < 130 ? 3 : 4)) g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="${C.grid}"/><text x="${L - 5}" y="${Y(v) + 3}" text-anchor="end" fill="${C.faint}" font-size="9" font-family="var(--mono)">${n(v, Math.abs(y1 - y0) < 6 ? 1 : 0)}</text>`;
+    const span = x1 - x0, step = span <= 30 * H ? 6 * H : span <= 4 * 86400e3 ? 12 * H : span <= 8 * 86400e3 ? 86400e3 : 2 * 86400e3;
+    const off = new Date(x0).getTimezoneOffset() * 60e3;
+    for (let t = Math.ceil((x0 - off) / step) * step + off; t <= x1; t += step) {
+      const d = new Date(t), lab = step < 86400e3 ? (W < 520 ? pad2h(d) : `${WD[d.getDay()]} ${pad(d.getHours())}`) : `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.`;
+      g += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${Hh - B}" stroke="${C.grid}"/><text x="${X(t)}" y="${Hh - 4}" text-anchor="middle" fill="${C.faint}" font-size="9" font-family="var(--mono)">${lab}</text>`;
+    }
+  }
+  for (const b of sp.bands || []) g += `<rect x="${X(b.x0)}" y="${T}" width="${Math.max(1, X(b.x1) - X(b.x0))}" height="${Hh - T - B}" fill="${b.color}"/>`;
+  for (const r of sp.hrules || []) g += `<line x1="${L}" x2="${W - R}" y1="${Y(r.y)}" y2="${Y(r.y)}" stroke="${r.color}" stroke-dasharray="${r.dash || '5 4'}" stroke-width="1.2"/>${r.label ? `<text x="${L + 4}" y="${Y(r.y) - 4}" fill="${r.color}" font-size="9" font-family="var(--mono)">${esc(r.label)}</text>` : ''}`;
+  for (const v of sp.vrules || []) g += `<line x1="${X(v.x)}" x2="${X(v.x)}" y1="${T}" y2="${Hh - B}" stroke="${v.color}" stroke-dasharray="${v.dash || '2 3'}"/>${v.label ? `<text x="${X(v.x)}" y="${T - 3}" text-anchor="middle" fill="${v.color}" font-size="9" font-family="var(--mono)">${esc(v.label)}</text>` : ''}`;
+  for (const b of sp.bars || []) { const bw = Math.max(3, (X(x0 + b.w) - X(x0)) * .7); g += `<rect x="${X(b.x) - bw / 2}" y="${Y(b.y)}" width="${bw}" height="${Math.max(0, Y(Math.max(y0, 0)) - Y(b.y))}" fill="${C.accent}" opacity=".8"/>`; }
+  for (const s of sp.series) {
+    if (s.pts.length < 2) continue;
+    let d = ''; let prev = null;
+    for (const p of s.pts) { const gap = prev && s.gap && p[0] - prev > s.gap; d += (d && !gap ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1); prev = p[0]; }
+    g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width || 1.5}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} stroke-linejoin="round"/>`;
+  }
+  for (const m of sp.marks || []) g += m.shape === 'tri' ? `<path d="M${X(m.x) - 5} ${Y(m.y) - 9}h10l-5 7z" fill="${m.color}"/>` : `<rect x="${X(m.x) - 3}" y="${Y(m.y) - 3}" width="6" height="6" fill="${m.color}"/>`;
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="${esc(sp.label || 'Diagramm')}">${g}<line class="cx" y1="${T}" y2="${Hh - B}" stroke="${C.dim}" visibility="hidden"/></svg>`;
+  if (sp.tip) {
+    const svg = el.firstChild, cx = svg.querySelector('.cx'), tip = $('tooltip');
+    svg.onmousemove = ev => {
+      const r = svg.getBoundingClientRect(), xv = x0 + (ev.clientX - r.left - L) / (W - L - R) * (x1 - x0);
+      if (xv < x0 || xv > x1) { tip.hidden = true; cx.setAttribute('visibility', 'hidden'); return; }
+      const html = sp.tip(xv); if (!html) return;
+      cx.setAttribute('x1', ev.clientX - r.left); cx.setAttribute('x2', ev.clientX - r.left); cx.setAttribute('visibility', 'visible');
+      tip.innerHTML = html; tip.hidden = false;
+      const tw = tip.offsetWidth; tip.style.left = Math.min(ev.clientX + 12, innerWidth - tw - 8) + 'px'; tip.style.top = (ev.clientY + 12) + 'px';
+    };
+    svg.onmouseleave = () => { tip.hidden = true; cx.setAttribute('visibility', 'hidden'); };
+  }
+}
+const pad2h = d => pad(d.getHours()) + 'h';
+const nearest = (arr, x) => arr.reduce((b, p) => Math.abs(p.date - x) < Math.abs(b.date - x) ? p : b, arr[0]);
+
+// ───────────────────────── Rendering ─────────────────────────
+const metric = (l, v, u = '', color) => `<div class="m"><div class="l">${esc(l)}</div><div class="v"${color ? ` style="color:${color}"` : ''}>${esc(v)}<small>${esc(u)}</small></div></div>`;
+
+function renderHeader() {
+  const st = Object.entries(SRC).map(([k, s]) => {
+    const x = S.status[k] || {}; const c = x.state === 'ok' ? C.green : x.state === 'err' ? C.red : C.yellow;
+    return `<span title="${esc(s.title)}${x.msg ? ' – ' + esc(x.msg) : ''}"><i class="dot" style="background:${c}"></i>${s.code} <b>${x.state === 'ok' ? x.count : x.state === 'err' ? 'ERR' : '…'}</b></span>`;
+  });
+  const hs = S.status.home || {}, i = indoor();
+  st.push(`<span title="Bau-Werte aus Apple Home (Mac-App)"><i class="dot" style="background:${hs.state === 'ok' && i?.last && now() - i.last < 45 * 60e3 ? C.green : hs.state === 'err' ? C.red : C.yellow}"></i>HOME <b>${i?.last ? tm(new Date(i.last)) : '–'}</b></span>`);
+  $('status').innerHTML = st.join('');
+  $('updated').textContent = S.updated ? 'UPDATE ' + tm(new Date(S.updated)) : 'LADE …';
+  $('stationcount').textContent = `${S.stations.filter(fresh).length} STATIONEN · ${RADIUS_KM} KM`;
+}
+
+function renderHero() {
+  const o = outdoorRef(), i = indoor(), st = settings();
+  const sel = $('refSel');
+  sel.innerHTML = [['auto', 'Automatisch (nächste DWD)'], ['median', 'Median aller Stationen']]
+    .concat(S.stations.filter(fresh).map(s => [s.id, `${s.name} (${n(distKm(s.lat, s.lon))} km)`]))
+    .map(([v, t]) => `<option value="${esc(v)}"${v === S.ref ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  if (o) $('outBlock').innerHTML = big('AUSSEN JETZT · GEMESSEN', o.t, o.h, `ABS. ${n(o.ah)} g/m³ · TP ${n(o.dp)} °C`, `${o.label} · ${tm(new Date(o.date))}`);
+  if (i) $('inBlock').innerHTML = big('BAU JETZT · APPLE HOME', i.temperature, i.humidity, `ABS. ${n(i.ah)} g/m³ · TP ${n(i.dp)} °C`, i.last ? `Messung ${dt(new Date(i.last))}` : 'noch keine Messung');
+  else $('inBlock').innerHTML = `<div class="t">BAU JETZT · APPLE HOME</div><p class="faint small">Noch keine Bau-Werte – die Mac-App lädt sie alle 15 min hoch.</p>`;
+  const hero = $('hero');
+  if (!o || !i) { hero.classList.remove('alarm'); return; }
+  const delta = i.ah - o.ah, lvl = levelOf(delta, o.t, st), L = LEVEL[lvl];
+  hero.classList.toggle('alarm', lvl === 2);
+  $('heroSub').textContent = `Raum: ${i.name} · Grün = Fenster zu · Gelb = lohnt sich · Rot = dringend lüften`;
+  for (const el of $('light').children) { const on = +el.dataset.l === lvl; el.className = on ? 'on' + (lvl === 2 ? ' blink' : '') : ''; el.style.setProperty('--c', LEVEL[+el.dataset.l].color); }
+  const hl = $('headline'); hl.textContent = L.head; hl.style.color = L.color;
+  $('message').textContent = lvl === 2 ? `Die Außenluft ist deutlich trockener als die Luft im Bau. Jeder Kubikmeter Luftaustausch trägt rund ${n(delta)} g Wasser hinaus – bei ${n(i.volume, 0)} m³ etwa ${n(i.volume * delta / 1000)} L pro kompletten Luftwechsel.`
+    : lvl === 1 ? 'Die Außenluft ist etwas trockener. Lüften trocknet, aber nur mäßig – kurz querlüften oder vorher heizen.'
+    : delta < 0 ? 'Die Außenluft enthält mehr Wasser als die Innenluft. Lüften würde den Rohbau befeuchten.' : 'Kaum Unterschied zwischen innen und außen. Lüften bringt jetzt praktisch keine Trocknung.';
+  $('delta').textContent = sg(delta) + ' g/m³';
+  const lo = Math.min(-2, Math.floor(st.moderate - 1.5)), hi = Math.max(6, Math.ceil(st.ventilate + 3)), px = v => (Math.min(Math.max(v, lo), hi) - lo) / (hi - lo) * 100;
+  $('scale').innerHTML = `<div class="bar"><div class="seg3" style="left:0;width:${px(st.moderate)}%;background:${C.green}5a"></div><div class="seg3" style="left:${px(st.moderate)}%;width:${px(st.ventilate) - px(st.moderate)}%;background:${C.yellow}5a"></div><div class="seg3" style="left:${px(st.ventilate)}%;right:0;background:${C.red}73"></div><div class="mk" style="left:calc(${px(delta)}% - 1px)"></div></div><div class="lab"><span>${sg(lo, 0)}</span><span>GELB ≥ ${n(st.moderate)} · ROT ≥ ${n(st.ventilate)}</span><span>${sg(hi, 0)}</span></div>`;
+  const mx = Math.max(i.ah, o.ah, 10) * 1.1, row = (lab, c, t, h, ah, dp) => `<tr><td><span class="lbl" style="--c:${c}">${lab}</span></td><td>${n(t)}<u>°C</u></td><td>${n(h, 0)}<u>%</u></td><td><b>${n(ah)}</b><u>g/m³</u></td><td>${n(dp)}<u>°C</u></td><td class="meter" style="--c:${c}"><div><i style="width:${Math.min(ah / mx, 1) * 100}%"></i></div></td></tr>`;
+  $('cmp').innerHTML = `<table><tr><th></th><th>TEMP</th><th>REL. F.</th><th>ABS. FEUCHTE</th><th>TAUPUNKT</th><th></th></tr>${row('AUSSEN', C.out, o.t, o.h, o.ah, o.dp)}${row('INNEN', C.accent, i.temperature, i.humidity, i.ah, i.dp)}</table>`;
+  $('hints').innerHTML = hints(o, i, lvl, delta).map(([c, s, t]) => `<li><b style="color:${c}">${s}</b><span>${esc(t)}</span></li>`).join('');
+  document.title = `${['🟢', '🟡', '🔴'][lvl]} Bau Lüftomator`;
+}
+function big(title, t, h, d, s) {
+  return `<div class="t">${esc(title)}</div><div class="v"><span>${n(t)}</span><small>°C</small></div><div class="v"><span>${n(h, 0)}</span><small>% rF</small></div><div class="d">${esc(d)}</div><div class="s">${esc(s)}</div>`;
+}
+
+function renderPlan() {
+  const i = indoor(), st = settings();
+  if (!S.forecast.length || !i) { chart($('planChart'), { series: [], empty: S.forecast.length ? 'Warte auf Bau-Werte' : 'Prognose wird geladen' }); return; }
+  const { slots, tau, rate } = simulate(S.forecast, i, st), vents = slots.filter(s => s.after != null), next = vents[0];
+  $('planSub').textContent = `Simulation: ohne Lüften steigt die Innenfeuchte wieder an (→ ${n(st.equilibriumRH, 0)} % rF, τ ${n(tau)} h${rate > .02 ? ' kalibriert' : ''}). Gelüftet wird, sobald die Ampel rot ist (dringend).`;
+  $('planMetrics').innerHTML = (next ? metric('Nächste Lüftung', next.date - now() < H ? 'jetzt' : wdt(new Date(next.date)), '', C.red) + metric('Gewinn dann', sg(next.d), 'g/m³') + metric('Wasser dann', n(i.volume * (next.inAH - next.after) / 1000), 'L')
+    : metric('Nächste Lüftung', 'keine in 48 h', '', C.green)) + metric('Lüftungen 48 h', String(vents.length), '×') + metric(rate != null ? 'Anstieg gemessen' : 'Anstieg (Modell)', sg(rate ?? (slots[1] ? slots[1].inAH - (slots[0].after ?? slots[0].inAH) : 0), 2), 'g/m³/h');
+  $('planList').textContent = vents.length ? 'PLAN  ' + vents.slice(0, 10).map(v => wdt(new Date(v.date))).join('  ·  ') : '';
+  const inPts = []; for (const s of slots) { inPts.push([s.date, s.inAH]); if (s.after != null) inPts.push([s.date + 1, s.after]); }
+  const o = outdoorRef();
+  chart($('planChart'), {
+    label: 'Lüftungsplaner', series: [{ pts: slots.map(s => [s.date, s.ah]), color: C.out, width: 1.4 }, { pts: inPts, color: C.accent, width: 1.4 }],
+    vrules: [{ x: now(), color: C.stroke2, dash: '0' }, ...vents.map(v => ({ x: v.date, color: C.red + '66' }))],
+    marks: [...vents.map(v => ({ x: v.date, y: v.inAH, color: C.red, shape: 'tri' })), ...(o ? [{ x: o.date, y: o.ah, color: C.text }] : [])],
+    tip: x => { const s = nearest(slots, x); return `<b>${wdt(new Date(s.date))}</b><br>außen ${n(s.t)} °C · ${n(s.h, 0)} % · ${n(s.ah)} g/m³<br><span style="color:${C.accent}">innen ${n(s.inAH)} g/m³ (sim.)</span><br><span style="color:${LEVEL[s.lvl].color}">Δ ${sg(s.d)} g/m³ · ${LEVEL[s.lvl].short}</span>${s.after != null ? `<br><span style="color:${C.red}">→ LÜFTEN, danach ${n(s.after)}</span>` : ''}`; },
+  });
+  $('planStrip').innerHTML = slots.map(s => `<i style="background:${LEVEL[s.lvl].color};opacity:${s.after != null ? .95 : .45}"></i>`).join('');
+  $('planLegend').innerHTML = `<span><em style="background:${C.out}"></em>AUSSEN (PROGNOSE)</span><span><em style="background:${C.accent}"></em>INNEN (SIMULIERT)</span><span style="color:${C.red}">▼ LÜFTEN</span><span style="margin-left:auto"><em style="background:${C.red}"></em>DRINGEND <em style="background:${C.yellow}"></em>LOHNT SICH <em style="background:${C.green}"></em>FENSTER ZU</span>`;
+}
+
+function renderLog() {
+  const i = indoor(); if (!i) { $('logMetrics').innerHTML = ''; chart($('logBars'), { series: [], empty: 'Warte auf Bau-Werte' }); return; }
+  const ev = detectVents(i.entries, i.volume, riseRate(i.entries) ?? .1), week = ev.filter(e => e.start > now() - 7 * 86400e3), sum = a => a.reduce((x, e) => x + e.liters, 0);
+  $('logSub').textContent = `Automatisch erkannt: abs. Feuchte im Bau fällt schlagartig · Luftvolumen ${n(i.volume, 0)} m³`;
+  $('logMetrics').innerHTML = metric('Lüftungen 7 T', String(week.length), '×') + metric('Wasser 7 T', n(sum(week)), 'L', C.accent) + metric('Wasser gesamt', n(sum(ev)), 'L') + metric('Ø je Lüftung', ev.length ? n(sum(ev) / ev.length) : '–', 'L');
+  const days = new Map(); for (const e of ev) { const d = new Date(e.start); d.setHours(12, 0, 0, 0); days.set(+d, (days.get(+d) || 0) + e.liters); }
+  const keys = [...days.keys()].sort((a, b) => a - b).slice(-14);
+  chart($('logBars'), keys.length ? { label: 'Liter pro Tag', series: [{ pts: keys.map(k => [k, 0]), color: 'transparent' }], bars: keys.map(k => ({ x: k, y: days.get(k), w: 86400e3 })), yMin: 0, xMin: (keys[0] - 86400e3), xMax: (keys.at(-1) + 86400e3) }
+    : { series: [], empty: 'NOCH KEINE LÜFTUNG ERKANNT' });
+  $('logTable').innerHTML = ev.length ? `<div class="logwrap"><table class="log"><tr><th>ZEIT</th><th>DAUER</th><th>ABS. FEUCHTE</th><th>TEMP</th><th>WASSER</th></tr>${[...ev].reverse().map(e =>
+    `<tr title="Luftaustausch ${n(e.air)} L + Nachverdunstung ${n(e.evap)} L · rF ${n(e.a.h, 0)} → ${n(e.lo.h, 0)} %"><td class="faint">${dt(new Date(e.start))}</td><td>${Math.max(5, Math.round((e.end - e.start) / 60e3))} min</td><td>${n(e.a.ah)}→${n(e.lo.ah)}</td><td class="faint">${n(e.a.t)}→${n(e.lo.t)}</td><td class="w">${n(e.liters)} L</td></tr>`).join('')}</table></div>`
+    : `<p class="faint small">Sobald die absolute Feuchte im Bau innerhalb kurzer Zeit um mindestens 0,6 g/m³ fällt, erscheint die Lüftung hier – mit Dauer, Feuchte vorher/nachher und geschätzter Wassermenge.</p>`;
+}
+
+function renderHistory() {
+  const ranges = [['24 H', 24], ['3 T', 72], ['7 T', 168], ['14 T', 336]];
+  $('histRange').innerHTML = ranges.map(([l, h]) => `<button data-h="${h}" class="${h === S.histHours ? 'on' : ''}">${l}</button>`).join('');
+  const i = indoor(); const empty = 'NOCH ZU WENIG DATEN';
+  if (!i || i.entries.length < 2) { for (const id of ['hAH', 'hRH', 'hT']) chart($(id), { series: [], empty }); $('histMetrics').innerHTML = ''; return; }
+  const start = now() - S.histHours * H, raw = i.entries.filter(e => e.date >= start);
+  const ind = S.histHours > 72 ? bucket(raw, 1200) : raw;
+  const outPts = raw.filter(e => e.out != null).map(e => [e.date, e.out]);
+  const ev = detectVents(raw, i.volume, riseRate(i.entries) ?? .1);
+  const vr = ev.map(e => ({ x: e.start, color: C.red + '88', label: n(e.liters) + ' L' }));
+  const gap = 40 * 60e3, base = { xMin: start, xMax: now(), tip: x => { const r = nearest(ind, x); return r ? `<b>${dt(new Date(r.date))}</b><br>${n(r.t)} °C · ${n(r.h, 0)} %<br><span style="color:${C.accent}">abs. ${n(r.ah)} g/m³</span>` : ''; } };
+  chart($('hAH'), { ...base, label: 'Absolute Feuchte', series: [{ pts: outPts, color: C.out, dash: '4 3', width: 1.2, gap }, { pts: ind.map(r => [r.date, r.ah]), color: C.accent, width: 1.6, gap }], vrules: vr });
+  chart($('hRH'), { ...base, label: 'Relative Feuchte', series: [{ pts: ind.map(r => [r.date, r.h]), color: C.text, width: 1.4, gap }], hrules: [{ y: 80, color: C.red + 'aa', dash: '3 3', label: '80 % SCHIMMELGRENZE' }], vrules: vr.map(v => ({ ...v, label: '' })) });
+  chart($('hT'), { ...base, label: 'Temperatur', series: [{ pts: ind.map(r => [r.date, r.t]), color: C.text, width: 1.4, gap }], vrules: vr.map(v => ({ ...v, label: '' })) });
+  const f = raw[0], l = raw.at(-1);
+  $('histMetrics').innerHTML = f && l ? metric('rF min / max', `${n(Math.min(...raw.map(r => r.h)), 0)} / ${n(Math.max(...raw.map(r => r.h)), 0)}`, '%') + metric('Trend rF', sg(l.h - f.h, 0), '%-P') + metric('Trend abs.', sg(l.ah - f.ah), 'g/m³') + metric('Messungen', String(raw.length)) + metric('Lüftungen', String(ev.length), '×') + metric('Wasser raus', n(ev.reduce((a, e) => a + e.liters, 0)), 'L', C.accent) : '';
+  $('histSub').textContent = `Apple Home, alle 5 min · zuletzt ${i.last ? dt(new Date(i.last)) : '–'}`;
+}
+
+function renderStations() {
+  const issues = plausibility(), o = outdoorRef(), i = indoor(), st = settings();
+  $('srcFilter').innerHTML = [['ALLE', null], ...Object.entries(SRC).map(([k, s]) => [s.code, k])].map(([l, k]) => `<button data-f="${k ?? ''}" class="${S.filter === k ? 'on' : ''}">${l}</button>`).join('');
+  const rank = { dwd: 0, osm: 1, sc: 2 };
+  const list = S.stations.filter(s => !S.filter || s.src === S.filter).sort((a, b) => rank[a.src] - rank[b.src] || distKm(a.lat, a.lon) - distKm(b.lat, b.lon));
+  $('stations').innerHTML = list.map(s => {
+    const r = s.latest, iss = issues[s.id], isRef = o?.id === s.id && S.ref !== 'median';
+    const d = i ? i.ah - r.ah : null, lv = d != null ? LEVEL[levelOf(d, r.t, st)] : null;
+    return `<button class="tile${isRef ? ' ref' : ''}${fresh(s) ? '' : ' stale'}" data-id="${esc(s.id)}" title="${esc(SRC[s.src].title)}${iss ? ' – ' + esc(iss.text) : ''}">
+      <div class="hd">${SRC[s.src].code}${isRef ? ` <span class="badge" style="color:${C.accent}">REF</span>` : ''}${iss?.kind === 'out' ? ` <span class="badge" style="color:${C.yellow}">AUSREISSER</span>` : ''}<span class="km">${n(distKm(s.lat, s.lon))} km</span></div>
+      <div class="nm">${esc(s.name)}</div>
+      <div class="vals"><span><b>${n(r.t)}</b><small>°C</small></span><span>${n(r.h, 0)}<small>%</small>${iss?.kind === 'sat' ? `<small style="color:${C.yellow}"> ⚠</small>` : ''}</span><span>${n(r.ah)}<small>g/m³</small></span></div>
+      <div class="sub"><span>TP ${n(r.dp)} °C</span>${lv ? `<span><i class="dot" style="background:${lv.color}"></i>Δ ${sg(d)} g/m³</span>` : ''}</div>
+      <div class="spark fig" data-spark="${esc(s.id)}"></div>
+      <div class="ft"><span>${fresh(s) ? 'MESSUNG ' + tm(new Date(r.date)) : 'VERALTET ' + dt(new Date(r.date))}</span><span>${esc(s.detail)}</span></div></button>`;
+  }).join('') || `<p class="faint">Keine Stationen gefunden.</p>`;
+  for (const el of document.querySelectorAll('[data-spark]')) {
+    const s = S.stations.find(x => x.id === el.dataset.spark); if (!s) continue;
+    let pts = s.history.filter(r => r.date > now() - 24 * H); if (pts.length > 120) pts = bucket(pts, 900);
+    chart(el, pts.length > 1 ? { bare: true, series: [{ pts: pts.map(r => [r.date, r.ah]), color: C.out + 'd9', width: 1.2 }], xMin: now() - 24 * H, xMax: now() } : { series: [], empty: 'VERLAUF WIRD GESAMMELT' });
+  }
+}
+
+function renderTips() {
+  $('tips').innerHTML = [
+    ['Stoßlüften statt Kippen', '5–15 min Fenster ganz auf, am besten quer durchs Haus. Gekippte Fenster tauschen kaum Luft, kühlen aber Laibungen aus.'],
+    ['Heizen + Lüften im Wechsel', 'Warme Luft nimmt viel mehr Wasser auf. Aufheizen, Feuchte aufnehmen lassen, dann kräftig querlüften.'],
+    ['Kalte Tage sind Trockentage', 'Kalte Winterluft enthält kaum Wasser – selbst bei 95 % rF draußen. Entscheidend ist die absolute Feuchte.'],
+    ['Schwül-warm: Fenster zu', 'Warme, feuchte Luft kondensiert an kühlen Wänden und Kellern. Bei Grün (Fenster zu) lieber Bautrockner laufen lassen.'],
+    ['Richtig messen', 'Hygrometer in Raummitte auf ca. 1,5 m, nicht an Außenwand oder direkt nach dem Lüften ablesen.'],
+    ['Belagsreife prüfen', 'Vor Parkett/Fliesen: CM-Messung. Zementestrich i. d. R. ≤ 2,0 CM-% (Fußbodenheizung ≤ 1,8 %).'],
+  ].map(([t, d]) => `<li><div><b>${esc(t)}</b>${esc(d)}</div></li>`).join('');
+}
+
+function renderAll() { renderHeader(); renderHero(); renderPlan(); renderLog(); renderHistory(); renderStations(); }
+
+// ───────────────────────── Laden ─────────────────────────
+let loading = false;
+async function refresh() {
+  if (loading) return; loading = true; $('refresh').disabled = true;
+  const jobs = { dwd: loadDWD, osm: loadOSM, sc: loadSC };
+  for (const k in jobs) S.status[k] = { state: 'loading' };
+  renderHeader();
+  const gistP = loadGist().then(g => { S.gist = g; S.status.home = { state: 'ok' }; }).catch(e => { S.status.home = { state: 'err', msg: e.message }; });
+  const fcP = loadForecast().then(f => { S.forecast = f; }).catch(() => {});
+  const res = await Promise.all(Object.entries(jobs).map(async ([k, fn]) => {
+    try { const l = await fn(); S.status[k] = { state: 'ok', count: l.length }; return l; }
+    catch (e) { S.status[k] = { state: 'err', msg: e.message }; return S.stations.filter(s => s.src === k); }
+  }));
+  await Promise.all([gistP, fcP]);
+  S.stations = res.flat();
+  S.updated = now();
+  renderAll();
+  loading = false; $('refresh').disabled = false;
+}
+
+$('refresh').addEventListener('click', refresh);
+$('refSel').addEventListener('change', e => { S.ref = e.target.value; store.set('ref', S.ref); renderAll(); });
+$('histRange').addEventListener('click', e => { const h = +e.target.dataset.h; if (h) { S.histHours = h; store.set('histHours', h); renderHistory(); } });
+$('srcFilter').addEventListener('click', e => { if (!e.target.dataset || !('f' in e.target.dataset)) return; S.filter = e.target.dataset.f || null; renderStations(); });
+$('stations').addEventListener('click', e => { const t = e.target.closest('.tile'); if (!t) return; S.ref = t.dataset.id; store.set('ref', S.ref); renderAll(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+// Kiosk-Betrieb (Wand-Tablet): Display wach halten, Seite alle 6 h komplett neu laden (holt auch Code-Updates).
+let wake = null;
+async function keepAwake() { try { if ('wakeLock' in navigator && !document.hidden) wake = await navigator.wakeLock.request('screen'); } catch {} }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(); });
+document.addEventListener('click', keepAwake, { once: true });
+keepAwake();
+setTimeout(() => location.reload(), 6 * H);
+
+renderTips();
+refresh();
+setInterval(refresh, 5 * 60e3);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.updated && now() - S.updated > 2 * 60e3) refresh(); });
+}
