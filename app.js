@@ -525,16 +525,17 @@ async function keepAwake() { try { if ('wakeLock' in navigator && !document.hidd
 document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(); });
 document.addEventListener('click', keepAwake, { once: true });
 keepAwake();
-// Code-Updates: alle 10 min prüfen, ob app.js/index.html neu sind → dann sofort neu laden.
+// Code-Updates: alle 5 min prüfen, ob eine neue Version veröffentlicht wurde → dann sofort neu laden.
 let codeSig = null;
 async function checkUpdate() {
   try {
-    const [a, b] = await Promise.all(['app.js', './'].map(u => getText(u + (u.includes('?') ? '&' : '?') + 'v=' + now(), 15000)));
-    const sig = a.length + ':' + b.length + ':' + a.slice(-200) + b.slice(-200);
+    // index.html trägt die Versionsnummer (app.js?v=…); ändert sie sich, lädt die Seite neu und holt frische Dateien.
+    const html = await getText('./?check=' + now(), 15000);
+    const sig = (html.match(/app\.js\?v=([\w-]+)/) || [])[1] || html.length;
     if (codeSig && sig !== codeSig) location.reload(); codeSig = sig;
   } catch {}
 }
-checkUpdate(); setInterval(checkUpdate, 10 * 60e3);
+checkUpdate(); setInterval(checkUpdate, 5 * 60e3);
 setTimeout(() => location.reload(), 12 * H); // Speicher-Hygiene im Dauerbetrieb
 
 renderTips();
