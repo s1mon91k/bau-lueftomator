@@ -209,7 +209,7 @@ function hints(o, i, lvl, delta) {
   if (i.humidity >= 80) out.push([C.red, '!', `Innen ${n(i.humidity, 0)} % rF – Schimmelgefahr an kalten Bauteilen. Taupunkt innen: ${n(i.dp)} °C.`]);
   if (o.dp >= i.temperature - 2 && delta < 0) out.push([C.red, '!', `Tauwassergefahr: Außen-Taupunkt ${n(o.dp)} °C liegt nahe der Innentemperatur.`]);
   if (i.temperature < 5) out.push([C.yellow, '!', 'Unter 5 °C innen trocknet praktisch nichts – Bautrockner oder Heizung einsetzen.']);
-  if (i.last && now() - i.last > 45 * 60e3) out.push([C.yellow, '◷', `Bau-Werte sind von ${dt(new Date(i.last))} – läuft die Mac-App?`]);
+  if (i.last && now() - i.last > 20 * 60e3) out.push([C.yellow, '◷', `Bau-Werte sind von ${dt(new Date(i.last))} – läuft die Mac-App?`]);
   if (now() - o.date > 3 * H) out.push([C.yellow, '◷', 'Außenwert ist älter als 3 h.']);
   return out;
 }
@@ -325,7 +325,7 @@ function renderHeader() {
     return `<span title="${esc(s.title)}${x.msg ? ' – ' + esc(x.msg) : ''}"><i class="dot" style="background:${c}"></i>${s.code} <b>${x.state === 'ok' ? x.count : x.state === 'err' ? 'ERR' : '…'}</b></span>`;
   });
   const hs = S.status.home || {}, i = indoor();
-  st.push(`<span title="Bau-Werte aus Apple Home (Mac-App)"><i class="dot" style="background:${hs.state === 'ok' && i?.last && now() - i.last < 45 * 60e3 ? C.green : hs.state === 'err' ? C.red : C.yellow}"></i>HOME <b>${i?.last ? tm(new Date(i.last)) : '–'}</b></span>`);
+  st.push(`<span title="Bau-Werte aus Apple Home (Mac-App)"><i class="dot" style="background:${hs.state === 'ok' && i?.last && now() - i.last < 20 * 60e3 ? C.green : hs.state === 'err' ? C.red : C.yellow}"></i>HOME <b>${i?.last ? tm(new Date(i.last)) : '–'}</b></span>`);
   $('status').innerHTML = st.join('');
   $('updated').textContent = S.updated ? 'UPDATE ' + tm(new Date(S.updated)) : 'LADE …';
   $('stationcount').textContent = `${S.stations.filter(fresh).length} STATIONEN · ${RADIUS_KM} KM`;
@@ -337,9 +337,9 @@ function renderHero() {
   sel.innerHTML = [['auto', 'Automatisch (nächste DWD)'], ['median', 'Median aller Stationen']]
     .concat(S.stations.filter(fresh).map(s => [s.id, `${s.name} (${n(distKm(s.lat, s.lon))} km)`]))
     .map(([v, t]) => `<option value="${esc(v)}"${v === S.ref ? ' selected' : ''}>${esc(t)}</option>`).join('');
-  if (o) $('outBlock').innerHTML = big('AUSSEN JETZT · GEMESSEN', o.t, o.h, `ABS. ${n(o.ah)} g/m³ · TP ${n(o.dp)} °C`, `${o.label} · ${tm(new Date(o.date))}`);
-  if (i) $('inBlock').innerHTML = big('BAU JETZT · APPLE HOME', i.temperature, i.humidity, `ABS. ${n(i.ah)} g/m³ · TP ${n(i.dp)} °C`, i.last ? `Messung ${dt(new Date(i.last))}` : 'noch keine Messung');
-  else $('inBlock').innerHTML = `<div class="t">BAU JETZT · APPLE HOME</div><p class="faint small">Noch keine Bau-Werte – die Mac-App lädt sie alle 15 min hoch.</p>`;
+  if (o) $('outBlock').innerHTML = big('AUSSEN JETZT · GEMESSEN', o.t, o.h, `ABS. ${n(o.ah)} g/m³ · TP ${n(o.dp)} °C`, `${o.label} · ${tm(new Date(o.date))}`) + `<button class="hbtn" data-hist="out">↗ Verlauf anzeigen</button>`;
+  if (i) $('inBlock').innerHTML = big('BAU JETZT · APPLE HOME', i.temperature, i.humidity, `ABS. ${n(i.ah)} g/m³ · TP ${n(i.dp)} °C`, i.last ? `Messung ${dt(new Date(i.last))}` : 'noch keine Messung') + `<button class="hbtn" data-hist="in">↗ Verlauf anzeigen</button>`;
+  else $('inBlock').innerHTML = `<div class="t">BAU JETZT · APPLE HOME</div><p class="faint small">Noch keine Bau-Werte – die Mac-App lädt sie alle 5 min hoch.</p>`;
   const hero = $('hero');
   if (!o || !i) { hero.classList.remove('alarm'); return; }
   const delta = i.ah - o.ah, lvl = levelOf(delta, o.t, st), L = LEVEL[lvl];
@@ -449,7 +449,46 @@ function renderTips() {
   ].map(([t, d]) => `<li><div><b>${esc(t)}</b>${esc(d)}</div></li>`).join('');
 }
 
-function renderAll() { renderHeader(); renderHero(); renderPlan(); renderLog(); renderHistory(); renderStations(); }
+function renderAll() { renderHeader(); renderHero(); renderPlan(); renderLog(); renderHistory(); renderStations(); renderModal(); }
+
+// ───────────────────────── Verlauf-Dialog (außen) ─────────────────────────
+const M = { id: null, hours: 48 };
+function openStation(id) {
+  const o = outdoorRef();
+  M.id = id || o?.id || S.stations.find(s => s.src === 'dwd')?.id || S.stations[0]?.id;
+  if (!M.id) return;
+  $('modal').hidden = false; renderModal(); $('mClose').focus();
+}
+function closeModal() { $('modal').hidden = true; $('tooltip').hidden = true; }
+function renderModal() {
+  if ($('modal').hidden) return;
+  const s = S.stations.find(x => x.id === M.id); if (!s) return closeModal();
+  const i = indoor(), iss = plausibility()[s.id];
+  $('mTitle').textContent = 'Verlauf außen · ' + s.name;
+  $('mSub').textContent = `${SRC[s.src].title} · ${s.detail} · ${n(distKm(s.lat, s.lon))} km${iss ? ' · ⚠ ' + iss.text : ''}`;
+  $('mSel').innerHTML = [...S.stations].sort((a, b) => distKm(a.lat, a.lon) - distKm(b.lat, b.lon))
+    .map(x => `<option value="${esc(x.id)}"${x.id === s.id ? ' selected' : ''}>${esc(SRC[x.src].code + ' · ' + x.name)} (${n(distKm(x.lat, x.lon))} km)</option>`).join('');
+  $('mRange').innerHTML = [['24 H', 24], ['48 H', 48]].map(([l, h]) => `<button data-h="${h}" class="${h === M.hours ? 'on' : ''}">${l}</button>`).join('');
+  const start = now() - M.hours * H; let d = s.history.filter(r => r.date >= start); if (d.length > 300) d = bucket(d, 1200);
+  const T = d.map(r => r.t), RH = d.map(r => r.h), A = d.map(r => r.ah);
+  $('mMetrics').innerHTML = d.length ? metric('Jetzt', `${n(s.latest.t)} / ${n(s.latest.h, 0)}`, '°C / %') + metric('Temp min / max', `${n(Math.min(...T))} / ${n(Math.max(...T))}`, '°C') + metric('rF min / max', `${n(Math.min(...RH), 0)} / ${n(Math.max(...RH), 0)}`, '%') + metric('Abs. min / max', `${n(Math.min(...A))} / ${n(Math.max(...A))}`, 'g/m³') + metric('Messpunkte', String(d.length)) : '';
+  const tip = x => { const r = nearest(d, x); return r ? `<b>${dt(new Date(r.date))}</b><br>${n(r.t)} °C · TP ${n(r.dp)} °C<br>${n(r.h, 0)} % · abs. ${n(r.ah)} g/m³` : ''; };
+  const base = { xMin: start, xMax: now(), tip, empty: 'Für diese Station liegt noch kein Verlauf vor.' };
+  const gap = 3 * H;
+  chart($('mT'), { ...base, label: 'Temperatur', series: d.length > 1 ? [{ pts: d.map(r => [r.date, r.dp]), color: C.dim, dash: '4 3', width: 1, gap }, { pts: d.map(r => [r.date, r.t]), color: C.text, width: 1.4, gap }] : [] });
+  chart($('mRH'), { ...base, label: 'Relative Feuchte', yMin: 0, yMax: 100, series: d.length > 1 ? [{ pts: d.map(r => [r.date, r.h]), color: C.text, width: 1.4, gap }] : [] });
+  const inPts = i ? i.entries.filter(e => e.date >= start).map(e => [e.date, e.ah]) : [];
+  chart($('mAH'), { ...base, label: 'Absolute Feuchte', series: d.length > 1 ? [{ pts: d.map(r => [r.date, r.ah]), color: C.out, width: 1.5, gap }, { pts: inPts, color: C.accent, width: 1.4, gap: 40 * 60e3 }] : [] });
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-hist]'); if (!b) return;
+  if (b.dataset.hist === 'out') openStation(); else $('verlauf').scrollIntoView({ behavior: 'smooth' });
+});
+$('mClose').addEventListener('click', closeModal);
+$('modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('modal').hidden) closeModal(); });
+$('mSel').addEventListener('change', e => { M.id = e.target.value; renderModal(); });
+$('mRange').addEventListener('click', e => { const h = +e.target.dataset.h; if (h) { M.hours = h; renderModal(); } });
 
 // ───────────────────────── Laden ─────────────────────────
 let loading = false, loadStarted = 0;
@@ -486,10 +525,20 @@ async function keepAwake() { try { if ('wakeLock' in navigator && !document.hidd
 document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(); });
 document.addEventListener('click', keepAwake, { once: true });
 keepAwake();
-setTimeout(() => location.reload(), 6 * H);
+// Code-Updates: alle 10 min prüfen, ob app.js/index.html neu sind → dann sofort neu laden.
+let codeSig = null;
+async function checkUpdate() {
+  try {
+    const [a, b] = await Promise.all(['app.js', './'].map(u => getText(u + (u.includes('?') ? '&' : '?') + 'v=' + now(), 15000)));
+    const sig = a.length + ':' + b.length + ':' + a.slice(-200) + b.slice(-200);
+    if (codeSig && sig !== codeSig) location.reload(); codeSig = sig;
+  } catch {}
+}
+checkUpdate(); setInterval(checkUpdate, 10 * 60e3);
+setTimeout(() => location.reload(), 12 * H); // Speicher-Hygiene im Dauerbetrieb
 
 renderTips();
 refresh();
-setInterval(refresh, 5 * 60e3);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.updated && now() - S.updated > 2 * 60e3) refresh(); });
+setInterval(refresh, 2 * 60e3);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.updated && now() - S.updated > 60e3) refresh(); });
 }

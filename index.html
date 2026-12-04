@@ -82,7 +82,7 @@
       <p class="faint small">Wasser ≈ Luftvolumen × Feuchteabfall + Nachverdunstung aus Bauteilen während der Lüftung (aus dem Anstieg davor). Schätzung.</p>
     </section>
 
-    <section class="panel">
+    <section class="panel" id="verlauf">
       <div class="ph">
         <div class="ch"><span class="ci">↗</span><div><h2>Verlauf Bau</h2><p id="histSub">Apple Home, alle 5 min</p></div></div>
         <div class="seg mono" id="histRange"></div>
@@ -115,6 +115,25 @@
   <p>QUELLEN Messwerte: DWD via <a href="https://brightsky.dev">Bright Sky</a> (CC BY 4.0) · <a href="https://opensensemap.org">openSenseMap</a> (PDDL) · <a href="https://sensor.community">Sensor.Community</a> (DbCL) — Prognose: <a href="https://open-meteo.com">Open-Meteo.com</a> (CC BY 4.0), Modell, nicht gemessen. Bau-Werte: Apple Home über die Bau-Lüftomator-Mac-App.</p>
   <p>Alle Empfehlungen sind Richtwerte. Vor Belagsverlegung Estrichfeuchte per CM-Messung prüfen lassen.</p>
 </footer>
+<div class="modal" id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="mTitle">
+  <div class="mbox panel">
+    <div class="ph">
+      <div class="ch"><span class="ci">↗</span><div><h2 id="mTitle">Verlauf außen</h2><p id="mSub"></p></div></div>
+      <div class="mctl">
+        <select id="mSel" aria-label="Station"></select>
+        <div class="seg mono" id="mRange"></div>
+        <button class="btn sec icon" id="mClose" aria-label="Schließen">✕</button>
+      </div>
+    </div>
+    <div class="inset metrics" id="mMetrics"></div>
+    <h3 class="mono">TEMPERATUR / TAUPUNKT [°C]</h3>
+    <div class="fig" id="mT" style="height:170px"></div>
+    <h3 class="mono">RELATIVE FEUCHTE [%]</h3>
+    <div class="fig" id="mRH" style="height:150px"></div>
+    <h3 class="mono">ABSOLUTE FEUCHTE [g/m³] · GRAU AUSSEN · BLAU BAU</h3>
+    <div class="fig" id="mAH" style="height:170px"></div>
+  </div>
+</div>
 <div class="tip mono" id="tooltip" hidden></div>
 <script src="app.js"></script>
 </body>
