@@ -2,12 +2,12 @@
 'use strict';
 // ───────────────────────── Konfiguration ─────────────────────────
 const SITE = { lat: 51.9436, lon: 6.8664, name: 'Südlohn' };
-const RADIUS_KM = 20, HISTORY_DAYS = 2;
+const RADIUS_KM = 20, HISTORY_DAYS = 3;
 const GIST = { user: 's1mon91k', id: '7433e58e9ecf1b984d3b523854f375d6', file: 'bau-lueftomator.json' };
-const DEF = { ventilate: 2.0, moderate: 0.8, equilibriumRH: 85, tauHours: 8, minGapHours: 3, efficiency: 0.7 };
+const DEF = { ventilate: 5.0, moderate: 3.5 };
 const C = { red: '#f5433d', yellow: '#d9a340', green: '#4dba7a', accent: '#6cb4d4', out: '#c3c8cf', text: '#e3e5e8', dim: '#8c929a', faint: '#5b616a', stroke: '#252a30', stroke2: '#3a4048', grid: 'rgba(255,255,255,.05)' };
 const LEVEL = [
-  { key: 0, color: C.green, head: 'Fenster zu lassen', short: 'Fenster zu' },
+  { key: 0, color: C.green, head: 'Lüften nicht nötig', short: 'Nicht nötig' },
   { key: 1, color: C.yellow, head: 'Lüften lohnt sich', short: 'Lohnt sich' },
   { key: 2, color: C.red, head: 'Dringend lüften!', short: 'Dringend' },
 ];
@@ -59,8 +59,8 @@ function bucket(rs, sec) {
 
 // ───────────────────────── Zustand ─────────────────────────
 const S = {
-  stations: [], forecast: [], gist: null, status: {}, updated: null,
-  ref: store.get('ref', 'auto'), filter: null, histHours: store.get('histHours', 72),
+  stations: [], gist: null, status: {}, updated: null,
+  ref: store.get('ref', 'auto'), filter: null, histHours: store.get('histHours', 72), trendHours: store.get('trendHours', 12),
 };
 const settings = () => Object.assign({}, DEF, S.gist?.settings || {});
 
@@ -149,13 +149,6 @@ async function loadSC() {
   }));
 }
 
-async function loadForecast() {
-  const r = await getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${SITE.lat}&longitude=${SITE.lon}&hourly=temperature_2m,relative_humidity_2m,precipitation_probability&forecast_days=4&timezone=UTC`);
-  const h = r.hourly, start = now() - H, end = now() + 48 * H;
-  return h.time.map((t, i) => ({ date: +new Date(t + 'Z'), t: h.temperature_2m[i], h: h.relative_humidity_2m[i], p: h.precipitation_probability?.[i] }))
-    .filter(p => p.date >= start && p.date <= end && p.t != null && p.h != null).map(p => ({ ...p, ah: AH(p.t, p.h) }));
-}
-
 async function loadGist() {
   try {
     const g = await getJSON(`https://api.github.com/gists/${GIST.id}`);
@@ -222,22 +215,6 @@ function riseRate(entries) {
   const num = xs.reduce((a, x, k) => a + (x - mx) * (ys[k] - my), 0), den = xs.reduce((a, x) => a + (x - mx) ** 2, 0);
   return den > 0 ? num / den : null;
 }
-function simulate(fc, i, st) {
-  const eqBase = AH(i.temperature, st.equilibriumRH);
-  let tau = st.tauHours; const rate = riseRate(i.entries);
-  if (rate > .02 && eqBase - i.ah > .2) tau = Math.min(Math.max((eqBase - i.ah) / rate, 1), 72);
-  const eq = Math.max(eqBase, i.ah), decay = Math.exp(-1 / Math.max(tau, .5));
-  let ah = i.ah, since = 1e9; const out = [];
-  fc.forEach((p, k) => {
-    if (k > 0) { ah = eq - (eq - ah) * decay; since++; }
-    const d = ah - p.ah, lvl = levelOf(d, p.t, st);
-    let after = null;
-    if (lvl === 2 && since >= st.minGapHours) after = p.ah + (ah - p.ah) * (1 - st.efficiency);
-    out.push({ ...p, inAH: ah, after, d, lvl });
-    if (after != null) { ah = after; since = 0; }
-  });
-  return { slots: out, tau, rate };
-}
 function detectVents(e, vol, fallbackRise = .1) {
   const ev = []; let i = 0;
   while (i < e.length - 1) {
@@ -288,6 +265,7 @@ function drawChart(el) {
       g += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${Hh - B}" stroke="${C.grid}"/><text x="${X(t)}" y="${Hh - 4}" text-anchor="middle" fill="${C.faint}" font-size="9" font-family="var(--mono)">${lab}</text>`;
     }
   }
+  for (const b of sp.ybands || []) { const ya = Y(Math.min(Math.max(b.y1, y0), y1)), yb = Y(Math.min(Math.max(b.y0, y0), y1)); if (yb > ya) g += `<rect x="${L}" y="${ya}" width="${W - L - R}" height="${yb - ya}" fill="${b.color}"/>`; }
   for (const b of sp.bands || []) g += `<rect x="${X(b.x0)}" y="${T}" width="${Math.max(1, X(b.x1) - X(b.x0))}" height="${Hh - T - B}" fill="${b.color}"/>`;
   for (const r of sp.hrules || []) g += `<line x1="${L}" x2="${W - R}" y1="${Y(r.y)}" y2="${Y(r.y)}" stroke="${r.color}" stroke-dasharray="${r.dash || '5 4'}" stroke-width="1.2"/>${r.label ? `<text x="${L + 4}" y="${Y(r.y) - 4}" fill="${r.color}" font-size="9" font-family="var(--mono)">${esc(r.label)}</text>` : ''}`;
   for (const v of sp.vrules || []) g += `<line x1="${X(v.x)}" x2="${X(v.x)}" y1="${T}" y2="${Hh - B}" stroke="${v.color}" stroke-dasharray="${v.dash || '2 3'}"/>${v.label ? `<text x="${X(v.x)}" y="${T - 3}" text-anchor="middle" fill="${v.color}" font-size="9" font-family="var(--mono)">${esc(v.label)}</text>` : ''}`;
@@ -296,7 +274,7 @@ function drawChart(el) {
     if (s.pts.length < 2) continue;
     let d = ''; let prev = null;
     for (const p of s.pts) { const gap = prev && s.gap && p[0] - prev > s.gap; d += (d && !gap ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1); prev = p[0]; }
-    g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width || 1.5}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} stroke-linejoin="round"/>`;
+    g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width || 1.5}" ${s.opacity ? `stroke-opacity="${s.opacity}"` : ''} ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} stroke-linejoin="round" stroke-linecap="round"/>`;
   }
   for (const m of sp.marks || []) g += m.shape === 'tri' ? `<path d="M${X(m.x) - 5} ${Y(m.y) - 9}h10l-5 7z" fill="${m.color}"/>` : `<rect x="${X(m.x) - 3}" y="${Y(m.y) - 3}" width="6" height="6" fill="${m.color}"/>`;
   el.innerHTML = `<svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="${esc(sp.label || 'Diagramm')}">${g}<line class="cx" y1="${T}" y2="${Hh - B}" stroke="${C.dim}" visibility="hidden"/></svg>`;
@@ -344,7 +322,7 @@ function renderHero() {
   if (!o || !i) { hero.classList.remove('alarm'); return; }
   const delta = i.ah - o.ah, lvl = levelOf(delta, o.t, st), L = LEVEL[lvl];
   hero.classList.toggle('alarm', lvl === 2);
-  $('heroSub').textContent = `Raum: ${i.name} · Grün = Fenster zu · Gelb = lohnt sich · Rot = dringend lüften`;
+  $('heroSub').textContent = `Raum: ${i.name} · Grün = nicht nötig · Gelb = lohnt sich · Rot = dringend lüften`;
   for (const el of $('light').children) { const on = +el.dataset.l === lvl; el.className = on ? 'on' + (lvl === 2 ? ' blink' : '') : ''; el.style.setProperty('--c', LEVEL[+el.dataset.l].color); }
   const hl = $('headline'); hl.textContent = L.head; hl.style.color = L.color;
   $('message').textContent = lvl === 2 ? `Die Außenluft ist deutlich trockener als die Luft im Bau. Jeder Kubikmeter Luftaustausch trägt rund ${n(delta)} g Wasser hinaus.`
@@ -362,24 +340,104 @@ function big(title, t, h, d, s) {
   return `<div class="t">${esc(title)}</div><div class="v"><span>${n(t)}</span><small>°C</small></div><div class="v"><span>${n(h, 0)}</span><small>% rF</small></div><div class="d">${esc(d)}</div><div class="s">${esc(s)}</div>`;
 }
 
-function renderPlan() {
-  const i = indoor(), st = settings();
-  if (!S.forecast.length || !i) { chart($('planChart'), { series: [], empty: S.forecast.length ? 'Warte auf Bau-Werte' : 'Prognose wird geladen' }); return; }
-  const { slots, tau, rate } = simulate(S.forecast, i, st), vents = slots.filter(s => s.after != null), next = vents[0];
-  $('planSub').textContent = `Simulation: ohne Lüften steigt die Innenfeuchte wieder an (→ ${n(st.equilibriumRH, 0)} % rF, τ ${n(tau)} h${rate > .02 ? ' kalibriert' : ''}). Gelüftet wird, sobald die Ampel rot ist (dringend).`;
-  $('planMetrics').innerHTML = (next ? metric('Nächste Lüftung', next.date - now() < H ? 'jetzt' : wdt(new Date(next.date)), '', C.red) + metric('Gewinn dann', sg(next.d), 'g/m³') + metric('Wasser dann', n(i.volume * (next.inAH - next.after) / 1000), 'L')
-    : metric('Nächste Lüftung', 'keine in 48 h', '', C.green)) + metric('Lüftungen 48 h', String(vents.length), '×') + metric(rate != null ? 'Anstieg gemessen' : 'Anstieg (Modell)', sg(rate ?? (slots[1] ? slots[1].inAH - (slots[0].after ?? slots[0].inAH) : 0), 2), 'g/m³/h');
-  $('planList').textContent = vents.length ? 'PLAN  ' + vents.slice(0, 10).map(v => wdt(new Date(v.date))).join('  ·  ') : '';
-  const inPts = []; for (const s of slots) { inPts.push([s.date, s.inAH]); if (s.after != null) inPts.push([s.date + 1, s.after]); }
-  const o = outdoorRef();
-  chart($('planChart'), {
-    label: 'Lüftungsplaner', series: [{ pts: slots.map(s => [s.date, s.ah]), color: C.out, width: 1.4 }, { pts: inPts, color: C.accent, width: 1.4 }],
-    vrules: [{ x: now(), color: C.stroke2, dash: '0' }, ...vents.map(v => ({ x: v.date, color: C.red + '66' }))],
-    marks: [...vents.map(v => ({ x: v.date, y: v.inAH, color: C.red, shape: 'tri' })), ...(o ? [{ x: o.date, y: o.ah, color: C.text }] : [])],
-    tip: x => { const s = nearest(slots, x); return `<b>${wdt(new Date(s.date))}</b><br>außen ${n(s.t)} °C · ${n(s.h, 0)} % · ${n(s.ah)} g/m³<br><span style="color:${C.accent}">innen ${n(s.inAH)} g/m³ (sim.)</span><br><span style="color:${LEVEL[s.lvl].color}">Δ ${sg(s.d)} g/m³ · ${LEVEL[s.lvl].short}</span>${s.after != null ? `<br><span style="color:${C.red}">→ LÜFTEN, danach ${n(s.after)}</span>` : ''}`; },
+// ───────────────────────── Ampel-Verlauf + Trend ─────────────────────────
+const FIT_H = 5, HORIZON_H = 3;
+function trendStation() {
+  const o = outdoorRef(); let s = o?.id ? S.stations.find(x => x.id === o.id) : null;
+  if (!s) s = S.stations.filter(x => x.src === 'dwd' && fresh(x)).sort((a, b) => distKm(a.lat, a.lon) - distKm(b.lat, b.lon))[0];
+  return s;
+}
+function outAHAt(hist, t, fb) {
+  if (!hist.length) return fb;
+  if (t < hist[0].date || t - hist.at(-1).date > 2 * H) return fb ?? hist.at(-1).ah;
+  if (t >= hist.at(-1).date) return hist.at(-1).ah;
+  let lo = 0, hi = hist.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (hist[m].date <= t) lo = m; else hi = m; }
+  const a = hist[lo], b = hist[hi], f = (t - a.date) / ((b.date - a.date) || 1); return a.ah + (b.ah - a.ah) * f;
+}
+function solve3(m) {
+  for (let c = 0; c < 3; c++) {
+    let p = c; for (let r = c + 1; r < 3; r++) if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r;
+    if (Math.abs(m[p][c]) < 1e-9) return null; [m[c], m[p]] = [m[p], m[c]];
+    for (let r = 0; r < 3; r++) if (r !== c) { const f = m[r][c] / m[c][c]; for (let k = c; k < 4; k++) m[r][k] -= f * m[c][k]; }
+  }
+  return [m[0][3] / m[0][0], m[1][3] / m[1][1], m[2][3] / m[2][2]];
+}
+function buildTrend(i, st, hours) {
+  const hist = (trendStation()?.history || []).slice().sort((a, b) => a.date - b.date);
+  const start = now() - Math.max(hours, FIT_H) * H, bk = new Map();
+  for (const e of i.entries) {
+    if (e.date < start) continue; const o = outAHAt(hist, e.date, e.out); if (o == null) continue;
+    const k = Math.floor(e.date / 900e3), b = bk.get(k) || { s: 0, n: 0 }; b.s += e.ah - o; b.n++; bk.set(k, b);
+  }
+  const all = [...bk.keys()].sort((a, b) => a - b).map(k => ({ date: (k + .5) * 900e3, d: bk.get(k).s / bk.get(k).n }));
+  const res = { history: all.filter(p => p.date >= now() - hours * H), projection: [], slope: null, accel: null, next: null };
+  const last = all.at(-1), fit = all.filter(p => p.date >= now() - FIT_H * H);
+  if (!last || now() - last.date > 3 * H || fit.length < 3) return res;
+  const span = (last.date - fit[0].date) / H, xs = fit.map(p => (p.date - last.date) / H), ys = fit.map(p => p.d);
+  let b, c = 0;
+  if (span >= 1.5 && fit.length >= 5) {
+    const s = [0, 0, 0, 0, 0], t = [0, 0, 0];
+    xs.forEach((x, k) => { let p = 1; for (let j = 0; j < 5; j++) { s[j] += p; if (j < 3) t[j] += p * ys[k]; p *= x; } });
+    const q = solve3([[s[0], s[1], s[2], t[0]], [s[1], s[2], s[3], t[1]], [s[2], s[3], s[4], t[2]]]); if (!q) return res; b = q[1]; c = q[2];
+  } else if (span >= .75) {
+    const mx = xs.reduce((a, v) => a + v) / xs.length, my = ys.reduce((a, v) => a + v) / ys.length;
+    const den = xs.reduce((a, v) => a + (v - mx) ** 2, 0); if (den < 1e-9) return res; b = xs.reduce((a, v, k) => a + (v - mx) * (ys[k] - my), 0) / den;
+  } else return res;
+  b = Math.min(Math.max(b, -3), 3); const acc = Math.min(Math.max(2 * c, -1), 1);
+  res.slope = b; res.accel = acc;
+  const cur = levelOf(last.d, 5, st); res.projection = [last];
+  for (let x = 1 / 6; x <= HORIZON_H + 1e-9; x += 1 / 6) {
+    const p = { date: last.date + x * H, d: Math.min(Math.max(last.d + b * x + .5 * acc * x * x, -8), 25) };
+    res.projection.push(p);
+    if (!res.next && levelOf(p.d, 5, st) !== cur) res.next = { date: p.date, lvl: levelOf(p.d, 5, st) };
+  }
+  return res;
+}
+/** Teilt eine Linie in Stücke gleicher Ampelfarbe (mit Übergangspunkten genau auf den Schwellen). */
+function colorSegments(pts, st, dash) {
+  if (pts.length < 2) return [];
+  const mod = Math.min(st.moderate, st.ventilate - .1), dense = [pts[0]];
+  for (let k = 1; k < pts.length; k++) {
+    const a = pts[k - 1], b = pts[k];
+    const cr = [mod, st.ventilate].filter(t => (a.d - t) * (b.d - t) < 0).sort((x, y) => a.d < b.d ? x - y : y - x);
+    for (const t of cr) dense.push({ date: a.date + (b.date - a.date) * (t - a.d) / (b.d - a.d), d: t });
+    dense.push(b);
+  }
+  const segs = []; let cur = [dense[0]], lv = null;
+  for (let k = 1; k < dense.length; k++) {
+    const l = levelOf((dense[k - 1].d + dense[k].d) / 2, 5, st);
+    if (lv == null) lv = l;
+    if (l !== lv) { segs.push({ lv, pts: cur }); cur = [dense[k - 1]]; lv = l; }
+    cur.push(dense[k]);
+  }
+  segs.push({ lv: lv ?? levelOf(dense[0].d, 5, st), pts: cur });
+  return segs.map(sg => ({ pts: sg.pts.map(p => [p.date, p.d]), color: LEVEL[sg.lv].color, width: dash ? 2 : 2.6, dash: dash ? '5 5' : null, opacity: dash ? .85 : 1 }));
+}
+function renderTrend() {
+  const ranges = [['6 H', 6], ['12 H', 12], ['24 H', 24], ['3 T', 72]];
+  $('trendRange').innerHTML = ranges.map(([l, h]) => `<button data-h="${h}" class="${h === S.trendHours ? 'on' : ''}">${l}</button>`).join('');
+  const i = indoor(), st = settings(), mod = Math.min(st.moderate, st.ventilate - .1);
+  if (!i) { $('trendMetrics').innerHTML = ''; chart($('trendChart'), { series: [], empty: 'Warte auf Bau-Werte' }); return; }
+  const tr = buildTrend(i, st, S.trendHours), last = tr.history.at(-1), pend = tr.projection.at(-1);
+  $('trendMetrics').innerHTML = (last ? metric('Jetzt', sg(last.d), 'g/m³', LEVEL[levelOf(last.d, 5, st)].color) : '')
+    + (tr.slope != null ? metric('Trend', sg(tr.slope, 2), 'g/m³/h', tr.slope > .05 ? C.red : tr.slope < -.05 ? C.green : null) : '')
+    + (pend ? metric(`In ${HORIZON_H} h (Trend)`, sg(pend.d), 'g/m³', LEVEL[levelOf(pend.d, 5, st)].color) : '')
+    + (tr.next ? metric('Nächster Wechsel', `${LEVEL[tr.next.lvl].short} ca. ${tm(new Date(tr.next.date))}`, '', LEVEL[tr.next.lvl].color) : pend ? metric('Nächster Wechsel', `keiner in ${HORIZON_H} h`) : '');
+  if (tr.history.length < 2) { chart($('trendChart'), { series: [], empty: 'NOCH ZU WENIG VERLAUF – der Trend erscheint ab etwa 1 Stunde Daten' }); return; }
+  const vals = tr.history.concat(tr.projection).map(p => p.d);
+  const yLo = Math.min(Math.min(...vals) - .5, mod - 1.5), yHi = Math.max(Math.max(...vals) + .5, st.ventilate + 1);
+  const both = tr.history.concat(tr.projection.slice(1));
+  chart($('trendChart'), {
+    label: 'Ampel-Verlauf', xMin: now() - S.trendHours * H, xMax: now() + HORIZON_H * H, yMin: yLo, yMax: yHi,
+    ybands: [{ y0: yLo, y1: mod, color: C.green + '10' }, { y0: mod, y1: st.ventilate, color: C.yellow + '12' }, { y0: st.ventilate, y1: yHi, color: C.red + '12' }],
+    hrules: [{ y: mod, color: C.yellow + '59', dash: '3 3' }, { y: st.ventilate, color: C.red + '66', dash: '3 3' }],
+    vrules: [{ x: now(), color: C.stroke2, dash: '0', label: 'JETZT' }],
+    series: [...colorSegments(tr.history, st, false), ...colorSegments(tr.projection, st, true)],
+    marks: last ? [{ x: last.date, y: last.d, color: LEVEL[levelOf(last.d, 5, st)].color }] : [],
+    tip: x => { const p = nearest(both, x); if (!p) return ''; const l = LEVEL[levelOf(p.d, 5, st)]; return `<b>${p.date > now() ? 'TREND ' : ''}${wdt(new Date(p.date))}</b><br><span style="color:${l.color}">Δ ${sg(p.d)} g/m³ · ${l.head}</span>`; },
   });
-  $('planStrip').innerHTML = slots.map(s => `<i style="background:${LEVEL[s.lvl].color};opacity:${s.after != null ? .95 : .45}"></i>`).join('');
-  $('planLegend').innerHTML = `<span><em style="background:${C.out}"></em>AUSSEN (PROGNOSE)</span><span><em style="background:${C.accent}"></em>INNEN (SIMULIERT)</span><span style="color:${C.red}">▼ LÜFTEN</span><span style="margin-left:auto"><em style="background:${C.red}"></em>DRINGEND <em style="background:${C.yellow}"></em>LOHNT SICH <em style="background:${C.green}"></em>FENSTER ZU</span>`;
+  $('trendLegend').innerHTML = [2, 1, 0].map(k => `<span><em style="background:${LEVEL[k].color};height:2.5px"></em>${LEVEL[k].head.toUpperCase()}</span>`).join('')
+    + `<span><em style="background:repeating-linear-gradient(90deg,${C.dim} 0 4px,transparent 4px 7px)"></em>TREND (LETZTE ${FIT_H} H, MIT BESCHLEUNIGUNG)</span>`;
 }
 
 function renderLog() {
@@ -443,14 +501,14 @@ function renderTips() {
     ['Stoßlüften statt Kippen', '5–15 min Fenster ganz auf, am besten quer durchs Haus. Gekippte Fenster tauschen kaum Luft, kühlen aber Laibungen aus.'],
     ['Heizen + Lüften im Wechsel', 'Warme Luft nimmt viel mehr Wasser auf. Aufheizen, Feuchte aufnehmen lassen, dann kräftig querlüften.'],
     ['Kalte Tage sind Trockentage', 'Kalte Winterluft enthält kaum Wasser – selbst bei 95 % rF draußen. Entscheidend ist die absolute Feuchte.'],
-    ['Schwül-warm: Fenster zu', 'Warme, feuchte Luft kondensiert an kühlen Wänden und Kellern. Bei Grün (Fenster zu) lieber Bautrockner laufen lassen.'],
+    ['Schwül-warm: Fenster zu', 'Warme, feuchte Luft kondensiert an kühlen Wänden und Kellern. Bei Grün lieber Bautrockner laufen lassen.'],
     ['Richtig messen', 'Hygrometer in Raummitte auf ca. 1,5 m, nicht an Außenwand oder direkt nach dem Lüften ablesen.'],
     ['Belagsreife prüfen', 'Vor Parkett/Fliesen: CM-Messung. Zementestrich i. d. R. ≤ 2,0 CM-% (Fußbodenheizung ≤ 1,8 %).'],
   ].map(([t, d]) => `<li><div><b>${esc(t)}</b>${esc(d)}</div></li>`).join('');
 }
 
 // Jeder Bereich für sich: ein Fehler in einem Teil legt die übrigen nicht lahm.
-function renderAll() { for (const f of [renderHeader, renderHero, renderPlan, renderLog, renderHistory, renderStations, renderModal]) { try { f(); } catch (e) { console.error(f.name, e); } } }
+function renderAll() { for (const f of [renderHeader, renderHero, renderTrend, renderLog, renderHistory, renderStations, renderModal]) { try { f(); } catch (e) { console.error(f.name, e); } } }
 
 // ───────────────────────── Verlauf-Dialog (außen) ─────────────────────────
 const M = { id: null, hours: 48 };
@@ -503,13 +561,12 @@ async function refresh() {
   let pending = false;
   const redraw = () => { if (pending) return; pending = true; requestAnimationFrame(() => { pending = false; S.updated = now(); renderAll(); }); };
   const gistP = within(loadGist(), 30e3).then(g => { S.gist = g; S.status.home = { state: 'ok' }; redraw(); }).catch(e => { S.status.home = { state: 'err', msg: e.message }; });
-  const fcP = within(loadForecast(), 30e3).then(f => { S.forecast = f; redraw(); }).catch(() => {});
   // Jede Quelle ersetzt beim Eintreffen nur ihre eigenen Stationen → Anzeige baut sich schrittweise auf.
   const srcP = Object.entries(jobs).map(([k, fn]) => within(fn(), 90e3).then(l => {
     S.status[k] = { state: 'ok', count: l.length };
     S.stations = S.stations.filter(s => s.src !== k).concat(l); redraw();
   }).catch(e => { S.status[k] = { state: 'err', msg: e.message }; redraw(); }));
-  await Promise.allSettled([gistP, fcP, ...srcP]);
+  await Promise.allSettled([gistP, ...srcP]);
   S.updated = now();
   renderAll();
   loading = false; $('refresh').disabled = false;
@@ -517,6 +574,7 @@ async function refresh() {
 
 $('refresh').addEventListener('click', refresh);
 $('refSel').addEventListener('change', e => { S.ref = e.target.value; store.set('ref', S.ref); renderAll(); });
+$('trendRange').addEventListener('click', e => { const h = +e.target.dataset.h; if (h) { S.trendHours = h; store.set('trendHours', h); renderTrend(); } });
 $('histRange').addEventListener('click', e => { const h = +e.target.dataset.h; if (h) { S.histHours = h; store.set('histHours', h); renderHistory(); } });
 $('srcFilter').addEventListener('click', e => { if (!e.target.dataset || !('f' in e.target.dataset)) return; S.filter = e.target.dataset.f || null; renderStations(); });
 $('stations').addEventListener('click', e => { const t = e.target.closest('.tile'); if (!t) return; S.ref = t.dataset.id; store.set('ref', S.ref); renderAll(); window.scrollTo({ top: 0, behavior: 'smooth' }); });

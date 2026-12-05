@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261204234359">
+<link rel="stylesheet" href="style.css?v=20261205010039">
 </head>
 <body>
 <header class="top">
@@ -37,7 +37,7 @@
 <main>
   <section class="panel hero" id="hero">
     <div class="ph">
-      <div class="ch"><span class="ci">≋</span><div><h2>Lüftungs-Ampel</h2><p id="heroSub">Grün = Fenster zu · Gelb = lohnt sich · Rot = dringend lüften</p></div></div>
+      <div class="ch"><span class="ci">≋</span><div><h2>Lüftungs-Ampel</h2><p id="heroSub">Grün = nicht nötig · Gelb = lohnt sich · Rot = dringend lüften</p></div></div>
       <label class="ref mono">REF:
         <select id="refSel" aria-label="Außen-Referenz"></select>
       </label>
@@ -61,14 +61,12 @@
 
   <section class="panel">
     <div class="ph">
-      <div class="ch"><span class="ci">▦</span><div><h2>Lüftungsplaner · 48 h</h2><p id="planSub">Simulation: ohne Lüften steigt die Innenfeuchte wieder an. Gelüftet wird, sobald die Ampel rot ist (dringend).</p></div></div>
-      <span class="tag mono">AUSSEN: MODELL · OPEN-METEO</span>
+      <div class="ch"><span class="ci">↗</span><div><h2>Ampel-Verlauf</h2><p>Δ abs. Feuchte innen − außen · Linienfarbe = Ampel · gestrichelt = Trend der nächsten 3 h</p></div></div>
+      <div class="seg mono" id="trendRange"></div>
     </div>
-    <div class="inset metrics" id="planMetrics"></div>
-    <p class="mono dim small" id="planList"></p>
-    <div class="fig" id="planChart" style="height:240px"></div>
-    <div class="strip" id="planStrip"></div>
-    <div class="legend mono" id="planLegend"></div>
+    <div class="inset metrics" id="trendMetrics"></div>
+    <div class="fig" id="trendChart" style="height:260px"></div>
+    <div class="legend mono" id="trendLegend"></div>
   </section>
 
   <div class="two">
@@ -112,7 +110,7 @@
 </main>
 
 <footer class="mono faint">
-  <p>QUELLEN Messwerte: DWD via <a href="https://brightsky.dev">Bright Sky</a> (CC BY 4.0) · <a href="https://opensensemap.org">openSenseMap</a> (PDDL) · <a href="https://sensor.community">Sensor.Community</a> (DbCL) — Prognose: <a href="https://open-meteo.com">Open-Meteo.com</a> (CC BY 4.0), Modell, nicht gemessen. Bau-Werte: Apple Home über die Bau-Lüftomator-Mac-App.</p>
+  <p>QUELLEN Messwerte: DWD via <a href="https://brightsky.dev">Bright Sky</a> (CC BY 4.0) · <a href="https://opensensemap.org">openSenseMap</a> (PDDL) · <a href="https://sensor.community">Sensor.Community</a> (DbCL). Bau-Werte: Apple Home über die Bau-Lüftomator-Mac-App.</p>
   <p>Alle Empfehlungen sind Richtwerte. Vor Belagsverlegung Estrichfeuchte per CM-Messung prüfen lassen.</p>
 </footer>
 <div class="modal" id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="mTitle">
@@ -135,6 +133,6 @@
   </div>
 </div>
 <div class="tip mono" id="tooltip" hidden></div>
-<script src="app.js?v=20261204234359"></script>
+<script src="app.js?v=20261205010039"></script>
 </body>
 </html>
