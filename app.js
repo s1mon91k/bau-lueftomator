@@ -341,7 +341,7 @@ function big(title, t, h, d, s) {
 }
 
 // ───────────────────────── Ampel-Verlauf + Trend ─────────────────────────
-const FIT_H = 5, HORIZON_H = 3, JUMP = 0.4;
+const FIT_H = 12, HORIZON_H = 3, JUMP = 0.4, REBOUND_H = 2;
 function trendStation() {
   const o = outdoorRef(); let s = o?.id ? S.stations.find(x => x.id === o.id) : null;
   if (!s) s = S.stations.filter(x => x.src === 'dwd' && fresh(x)).sort((a, b) => distKm(a.lat, a.lon) - distKm(b.lat, b.lon))[0];
@@ -354,44 +354,48 @@ function outAHAt(hist, t, fb) {
   let lo = 0, hi = hist.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (hist[m].date <= t) lo = m; else hi = m; }
   const a = hist[lo], b = hist[hi], f = (t - a.date) / ((b.date - a.date) || 1); return a.ah + (b.ah - a.ah) * f;
 }
-function solve3(m) {
-  for (let c = 0; c < 3; c++) {
-    let p = c; for (let r = c + 1; r < 3; r++) if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r;
-    if (Math.abs(m[p][c]) < 1e-9) return null; [m[c], m[p]] = [m[p], m[c]];
-    for (let r = 0; r < 3; r++) if (r !== c) { const f = m[r][c] / m[c][c]; for (let k = c; k < 4; k++) m[r][k] -= f * m[c][k]; }
-  }
-  return [m[0][3] / m[0][0], m[1][3] / m[1][1], m[2][3] / m[2][2]];
-}
+/** Ohne Lüften steigt die Innenfeuchte nur (Estrich/Wände geben Wasser ab):
+ *  Rate nur aus dem Anstieg der Innenfeuchte, Lüftungsdellen + Wiederanstieg danach ignoriert,
+ *  Projektion nie fallend, Außenluft konstant angenommen. */
 function buildTrend(i, st, hours) {
   const hist = (trendStation()?.history || []).slice().sort((a, b) => a.date - b.date);
   const start = now() - Math.max(hours, FIT_H) * H, bk = new Map();
   for (const e of i.entries) {
     if (e.date < start) continue; const o = outAHAt(hist, e.date, e.out); if (o == null) continue;
-    const k = Math.floor(e.date / 900e3), b = bk.get(k) || { s: 0, n: 0 }; b.s += e.ah - o; b.n++; bk.set(k, b);
+    const k = Math.floor(e.date / 900e3), b = bk.get(k) || { i: 0, d: 0, n: 0 }; b.i += e.ah; b.d += e.ah - o; b.n++; bk.set(k, b);
   }
-  const all = [...bk.keys()].sort((a, b) => a - b).map(k => ({ date: (k + .5) * 900e3, d: bk.get(k).s / bk.get(k).n }));
+  const all = [...bk.keys()].sort((a, b) => a - b).map(k => ({ date: (k + .5) * 900e3, d: bk.get(k).d / bk.get(k).n, ind: bk.get(k).i / bk.get(k).n }));
   const res = { history: all.filter(p => p.date >= now() - hours * H), projection: [], slope: null, accel: null, next: null };
-  const last = all.at(-1); let fit = all.filter(p => p.date >= now() - FIT_H * H);
-  // Sprünge (Lüftung, verspätet gemeldete Sensorwerte) nicht als Trend verlängern: nur Daten nach dem letzten Sprung.
-  for (let k = fit.length - 1; k > 0; k--) if (Math.abs(fit[k].d - fit[k - 1].d) > JUMP) { fit = fit.slice(k); res.afterJump = true; break; }
-  if (!last || now() - last.date > 3 * H || fit.length < 3 || (last.date - fit[0].date) / H < 1) return res;
-  const span = (last.date - fit[0].date) / H, xs = fit.map(p => (p.date - last.date) / H), ys = fit.map(p => p.d);
-  let b, c = 0;
-  if (span >= 1.5 && fit.length >= 5) {
-    const s = [0, 0, 0, 0, 0], t = [0, 0, 0];
-    xs.forEach((x, k) => { let p = 1; for (let j = 0; j < 5; j++) { s[j] += p; if (j < 3) t[j] += p * ys[k]; p *= x; } });
-    const q = solve3([[s[0], s[1], s[2], t[0]], [s[1], s[2], s[3], t[1]], [s[2], s[3], s[4], t[2]]]); if (!q) return res; b = q[1]; c = q[2];
-  } else if (span >= 1) {
-    const mx = xs.reduce((a, v) => a + v) / xs.length, my = ys.reduce((a, v) => a + v) / ys.length;
-    const den = xs.reduce((a, v) => a + (v - mx) ** 2, 0); if (den < 1e-9) return res; b = xs.reduce((a, v, k) => a + (v - mx) * (ys[k] - my), 0) / den;
-  } else return res;
-  b = Math.min(Math.max(b, -3), 3); const acc = Math.min(Math.max(2 * c, -1), 1);
-  res.slope = b; res.accel = acc;
-  const cur = levelOf(last.d, 5, st); res.projection = [last];
-  for (let x = 1 / 6; x <= HORIZON_H + 1e-9; x += 1 / 6) {
-    const p = { date: last.date + x * H, d: Math.min(Math.max(last.d + b * x + .5 * acc * x * x, -8), 25) };
-    res.projection.push(p);
-    if (!res.next && levelOf(p.d, 5, st) !== cur) res.next = { date: p.date, lvl: levelOf(p.d, 5, st) };
+  const last = all.at(-1); if (!last || now() - last.date > 3 * H) return res;
+  const steps = []; let lastDrop = null;
+  for (let k = 1; k < all.length; k++) {
+    if (all[k].date < now() - FIT_H * H) continue;
+    const dt = (all[k].date - all[k - 1].date) / H; if (dt > 1) continue;
+    const dd = all[k].ind - all[k - 1].ind;
+    if (dd < -JUMP) { lastDrop = all[k].date; res.afterJump = true; continue; }
+    if (dd > JUMP) continue;
+    if (lastDrop && all[k].date - lastDrop < REBOUND_H * H) continue;
+    steps.push({ mid: all[k - 1].date + dt * H / 2, dt, rise: Math.max(dd, 0) });
+  }
+  const total = steps.reduce((a, x) => a + x.dt, 0); if (total < 1) return res;
+  const rate = steps.reduce((a, x) => a + x.rise, 0) / total;
+  let acc = 0;
+  if (total >= 3) {
+    const split = steps[0].mid + (steps.at(-1).mid - steps[0].mid) / 2, old = steps.filter(x => x.mid < split), neu = steps.filter(x => x.mid >= split);
+    const tO = old.reduce((a, x) => a + x.dt, 0), tN = neu.reduce((a, x) => a + x.dt, 0);
+    if (tO >= 1 && tN >= 1) acc = (neu.reduce((a, x) => a + x.rise, 0) / tN - old.reduce((a, x) => a + x.rise, 0) / tO) / Math.max(total / 2, 1);
+  }
+  // mittlere Rate gilt für die zeitgewichtete Fenstermitte → auf „jetzt“ hochrechnen
+  const meanMid = steps.reduce((a, x) => a + x.mid * x.dt, 0) / total;
+  const rateNow = Math.max(0, rate + acc * (last.date - meanMid) / H);
+  acc = Math.min(Math.max(acc, -rateNow / HORIZON_H), .5);
+  res.slope = rateNow; res.accel = acc;
+  const cur = levelOf(last.d, 5, st), step = 1 / 6; res.projection = [last];
+  let y = last.d;
+  for (let x = 0; x < HORIZON_H - 1e-9;) {
+    y = Math.min(y + Math.max(0, rateNow + acc * (x + step / 2)) * step, 25); x += step;
+    const p = { date: last.date + x * H, d: y }; res.projection.push(p);
+    if (!res.next && levelOf(y, 5, st) !== cur) res.next = { date: p.date, lvl: levelOf(y, 5, st) };
   }
   return res;
 }
@@ -422,7 +426,7 @@ function renderTrend() {
   if (!i) { $('trendMetrics').innerHTML = ''; chart($('trendChart'), { series: [], empty: 'Warte auf Bau-Werte' }); return; }
   const tr = buildTrend(i, st, S.trendHours), last = tr.history.at(-1), pend = tr.projection.at(-1);
   $('trendMetrics').innerHTML = (last ? metric('Jetzt', sg(last.d), 'g/m³', LEVEL[levelOf(last.d, 5, st)].color) : '')
-    + (tr.slope != null ? metric('Trend', sg(tr.slope, 2), 'g/m³/h', tr.slope > .05 ? C.red : tr.slope < -.05 ? C.green : null) : metric('Trend', 'noch unsicher', tr.afterJump ? '(nach Sprung)' : '(zu wenig Daten)'))
+    + (tr.slope != null ? metric('Trend', sg(tr.slope, 2), 'g/m³/h', tr.slope > .05 ? C.red : tr.slope < -.05 ? C.green : null) : metric('Trend', 'noch unsicher', '(zu wenig ruhige Daten)'))
     + (pend ? metric(`In ${HORIZON_H} h (Trend)`, sg(pend.d), 'g/m³', LEVEL[levelOf(pend.d, 5, st)].color) : '')
     + (tr.next ? metric('Nächster Wechsel', `${LEVEL[tr.next.lvl].short} ca. ${tm(new Date(tr.next.date))}`, '', LEVEL[tr.next.lvl].color) : pend ? metric('Nächster Wechsel', `keiner in ${HORIZON_H} h`) : '');
   if (tr.history.length < 2) { chart($('trendChart'), { series: [], empty: 'NOCH ZU WENIG VERLAUF – der Trend erscheint ab etwa 1 Stunde Daten' }); return; }
@@ -439,7 +443,7 @@ function renderTrend() {
     tip: x => { const p = nearest(both, x); if (!p) return ''; const l = LEVEL[levelOf(p.d, 5, st)]; return `<b>${p.date > now() ? 'TREND ' : ''}${wdt(new Date(p.date))}</b><br><span style="color:${l.color}">Δ ${sg(p.d)} g/m³ · ${l.head}</span>`; },
   });
   $('trendLegend').innerHTML = [2, 1, 0].map(k => `<span><em style="background:${LEVEL[k].color};height:2.5px"></em>${LEVEL[k].head.toUpperCase()}</span>`).join('')
-    + `<span><em style="background:repeating-linear-gradient(90deg,${C.dim} 0 4px,transparent 4px 7px)"></em>TREND (LETZTE ${FIT_H} H OHNE SPRÜNGE, MIT BESCHLEUNIGUNG)</span>`;
+    + `<span><em style="background:repeating-linear-gradient(90deg,${C.dim} 0 4px,transparent 4px 7px)"></em>TREND: ANSTIEG DER INNENFEUCHTE (LETZTE ${FIT_H} H, OHNE LÜFTUNGSDELLEN)</span>`;
 }
 
 function renderLog() {
