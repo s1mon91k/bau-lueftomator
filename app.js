@@ -4,7 +4,7 @@
 const SITE = { lat: 51.9436, lon: 6.8664, name: 'Südlohn' };
 const RADIUS_KM = 20, HISTORY_DAYS = 3;
 const GIST = { user: 's1mon91k', id: '7433e58e9ecf1b984d3b523854f375d6', file: 'bau-lueftomator.json' };
-const DEF = { moderate: 3.5, rhCritical: 85, rhDry: 60 };
+const DEF = { moderate: 3.5, urgent: 8, rhCritical: 85, rhDry: 60 };
 const C = { vent: '#4f94ff', red: '#f5433d', yellow: '#d9a340', green: '#4dba7a', accent: '#6cb4d4', out: '#c3c8cf', text: '#e3e5e8', dim: '#8c929a', faint: '#5b616a', stroke: '#252a30', stroke2: '#3a4048', grid: 'rgba(255,255,255,.05)' };
 const LEVEL = [
   { key: 0, color: C.green, head: 'Lüften nicht nötig', short: 'Nicht nötig' },
@@ -81,7 +81,7 @@ const S = {
   stations: [], gist: null, status: {}, updated: null,
   ref: store.get('ref', 'auto'), filter: null, histHours: store.get('histHours', 72), trendHours: store.get('trendHours', 12),
 };
-const settings = () => Object.assign({}, DEF, S.gist?.settings || {});
+const settings = () => { const st = Object.assign({}, DEF, S.gist?.settings || {}); st.urgent = Math.max(st.urgent, st.moderate + .5); return st; };
 
 // ───────────────────────── Datenquellen ─────────────────────────
 async function loadDWD() {
@@ -203,11 +203,13 @@ function outdoorRef() {
   if (!s) return null;
   return { ...s.latest, label: `${s.name} · ${n(distKm(s.lat, s.lon))} km`, id: s.id };
 }
-/** Ampel aus Raumfeuchte × Trocknungspotenzial: Rot = Raumfeuchte kritisch (unabhängig vom Δ),
- *  Gelb = Lüften hilft (Δ ≥ Schwelle) bei unkritischer Feuchte, Grün = Raumluft trocken oder Lüften hilft kaum. */
+/** Ampel aus Raumfeuchte × Trocknungspotenzial: Rot = Raumfeuchte kritisch (unabhängig vom Δ) oder sehr großes Δ
+ *  (ab „dringend“, solange die Raumluft nicht schon trocken ist), Gelb = Lüften hilft (Δ ≥ Schwelle) bei unkritischer
+ *  Feuchte, Grün = Raumluft trocken oder Lüften hilft kaum. */
 function levelOf(delta, rh, st) {
   if (rh >= st.rhCritical) return 2;
   if (rh < Math.min(st.rhDry, st.rhCritical - 1)) return 0;
+  if (delta >= st.urgent) return 2;
   return delta >= st.moderate ? 1 : 0;
 }
 let indCache = { g: null };
@@ -339,14 +341,15 @@ function renderHero() {
   for (const el of $('light').children) { const on = +el.dataset.l === lvl; el.className = on && !active ? 'on' + (lvl === 2 ? ' blink' : '') : ''; el.style.setProperty('--c', LEVEL[+el.dataset.l].color); }
   const hl = $('headline'); hl.textContent = lvl === 2 && !helps ? 'Feuchte kritisch!' : L.head; hl.style.color = L.color;
   const rhs = n(i.humidity, 0) + ' %';
-  $('message').textContent = lvl === 2 ? (helps ? `Die Raumfeuchte ist mit ${rhs} kritisch und die Außenluft deutlich trockener – jetzt kräftig querlüften. Jeder Kubikmeter Luftaustausch trägt rund ${n(delta)} g Wasser hinaus.`
+  $('message').textContent = lvl === 2 && i.humidity < st.rhCritical ? `Sehr großes Trocknungspotenzial (Δ ${sg(delta)} g/m³) – jetzt kräftig querlüften. Jeder Kubikmeter Luftaustausch trägt rund ${n(delta, 0)} g Wasser hinaus.`
+    : lvl === 2 ? (helps ? `Die Raumfeuchte ist mit ${rhs} kritisch und die Außenluft deutlich trockener – jetzt kräftig querlüften. Jeder Kubikmeter Luftaustausch trägt rund ${n(delta)} g Wasser hinaus.`
       : `Die Raumfeuchte ist mit ${rhs} kritisch, aber Lüften hilft gerade kaum (Δ ${sg(delta)} g/m³). Heizen oder Bautrockner einsetzen.`)
     : lvl === 1 ? `Die Außenluft ist trockener (Δ ${sg(delta)} g/m³) – Lüften trocknet. Die Raumfeuchte ist mit ${rhs} noch unkritisch.`
     : i.humidity < st.rhDry ? `Die Raumluft ist mit ${rhs} bereits trocken – Lüften ist nicht nötig.`
     : delta < 0 ? 'Die Außenluft enthält mehr Wasser als die Innenluft. Lüften würde den Rohbau befeuchten.' : 'Kaum Unterschied zwischen innen und außen. Lüften bringt jetzt praktisch keine Trocknung.';
   $('delta').textContent = sg(delta) + ' g/m³';
-  $('scale').innerHTML = scaleBar('TROCKNUNGSPOTENZIAL Δ', delta, 'g/m³', Math.min(-2, Math.floor(st.moderate - 2)), Math.max(8, Math.ceil(st.moderate + 4)),
-      [[st.moderate, C.green], [Infinity, C.yellow]], `LOHNT SICH AB ${n(st.moderate)}`, 1)
+  $('scale').innerHTML = scaleBar('TROCKNUNGSPOTENZIAL Δ', delta, 'g/m³', Math.min(-2, Math.floor(st.moderate - 2)), Math.max(10, Math.ceil(st.urgent + 2)),
+      [[st.moderate, C.green], [st.urgent, C.yellow], [Infinity, C.red]], `LOHNT SICH AB ${n(st.moderate)} · DRINGEND AB ${n(st.urgent)}`, 1)
     + scaleBar('RAUMFEUCHTE', i.humidity, '%', 40, 100, [[st.rhDry, C.green], [st.rhCritical, C.yellow], [Infinity, C.red]], `TROCKEN < ${n(st.rhDry, 0)} · KRITISCH ≥ ${n(st.rhCritical, 0)}`, 0);
   const mx = Math.max(i.ah, o.ah, 10) * 1.1, row = (lab, c, t, h, ah, dp) => `<tr><td><span class="lbl" style="--c:${c}">${lab}</span></td><td>${n(t)}<u>°C</u></td><td>${n(h, 0)}<u>%</u></td><td><b>${n(ah)}</b><u>g/m³</u></td><td>${n(dp)}<u>°C</u></td><td class="meter" style="--c:${c}"><div><i style="width:${Math.min(ah / mx, 1) * 100}%"></i></div></td></tr>`;
   $('cmp').innerHTML = `<table><tr><th></th><th>TEMP</th><th>REL. F.</th><th>ABS. FEUCHTE</th><th>TAUPUNKT</th><th></th></tr>${row('AUSSEN', C.out, o.t, o.h, o.ah, o.dp)}${row('INNEN', C.accent, i.temperature, i.humidity, i.ah, i.dp)}</table>`;
@@ -468,19 +471,19 @@ function renderTrend() {
     + (tr.next ? metric('Nächster Wechsel', `${LEVEL[tr.next.lvl].short} ca. ${tm(new Date(tr.next.date))}`, '', LEVEL[tr.next.lvl].color) : pend ? metric('Nächster Wechsel', `keiner in ${HORIZON_H} h`) : '');
   if (tr.history.length < 2) { chart($('trendChart'), { series: [], empty: 'NOCH ZU WENIG VERLAUF – der Trend erscheint ab etwa 1 Stunde Daten' }); return; }
   const vals = tr.history.concat(tr.projection).map(p => p.d);
-  const yLo = Math.min(Math.min(...vals) - .5, mod - 1.5), yHi = Math.max(Math.max(...vals) + .5, mod + 2);
+  const yLo = Math.min(Math.min(...vals) - .5, mod - 1.5), yHi = Math.max(Math.max(...vals) + .5, mod + 2, st.urgent + .8);
   const both = tr.history.concat(tr.projection.slice(1));
   chart($('trendChart'), {
     label: 'Ampel-Verlauf', xMin: now() - S.trendHours * H, xMax: now() + HORIZON_H * H, yMin: yLo, yMax: yHi,
-    ybands: [{ y0: mod, y1: yHi, color: C.yellow + '0f' }],
-    hrules: [{ y: mod, color: C.yellow + '66', dash: '3 3', label: `LÜFTEN HILFT AB ${n(mod)}` }],
+    ybands: [{ y0: mod, y1: st.urgent, color: C.yellow + '0f' }, { y0: st.urgent, y1: yHi, color: C.red + '0f' }],
+    hrules: [{ y: mod, color: C.yellow + '66', dash: '3 3', label: `LÜFTEN HILFT AB ${n(mod)}` }, { y: st.urgent, color: C.red + '66', dash: '3 3', label: `DRINGEND AB ${n(st.urgent)}` }],
     vrules: [{ x: now(), color: C.stroke2, dash: '0', label: 'JETZT' }],
     series: [...colorSegments(tr.history, st, false), ...colorSegments(tr.projection, st, true)],
     marks: last ? [{ x: last.date, y: last.d, color: LEVEL[levelOf(last.d, last.rh, st)].color }] : [],
     tip: x => { const p = nearest(both, x); if (!p) return ''; const l = LEVEL[levelOf(p.d, p.rh, st)]; return `<b>${p.date > now() ? 'TREND ' : ''}${wdt(new Date(p.date))}</b><br><span style="color:${l.color}">Δ ${sg(p.d)} g/m³ · ${n(p.rh, 0)} % rF<br>${l.head}</span>`; },
   });
   $('trendLegend').innerHTML = [2, 1, 0].map(k => `<span><em style="background:${LEVEL[k].color};height:2.5px"></em>${LEVEL[k].head.toUpperCase()}</span>`).join('')
-    + `<span><em style="background:repeating-linear-gradient(90deg,${C.dim} 0 4px,transparent 4px 7px)"></em>TREND: ANSTIEG INNENFEUCHTE (LETZTE ${FIT_H} H, OHNE LÜFTUNGSDELLEN) · ROT = RAUMFEUCHTE ≥ ${n(st.rhCritical, 0)} %</span>`;
+    + `<span><em style="background:repeating-linear-gradient(90deg,${C.dim} 0 4px,transparent 4px 7px)"></em>TREND: ANSTIEG INNENFEUCHTE (LETZTE ${FIT_H} H, OHNE LÜFTUNGSDELLEN) · ROT = Δ ≥ ${n(st.urgent)} ODER RAUMFEUCHTE ≥ ${n(st.rhCritical, 0)} %</span>`;
 }
 
 function renderLog() {
