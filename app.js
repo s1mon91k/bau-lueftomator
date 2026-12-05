@@ -341,7 +341,7 @@ function big(title, t, h, d, s) {
 }
 
 // ───────────────────────── Ampel-Verlauf + Trend ─────────────────────────
-const FIT_H = 5, HORIZON_H = 3;
+const FIT_H = 5, HORIZON_H = 3, JUMP = 0.4;
 function trendStation() {
   const o = outdoorRef(); let s = o?.id ? S.stations.find(x => x.id === o.id) : null;
   if (!s) s = S.stations.filter(x => x.src === 'dwd' && fresh(x)).sort((a, b) => distKm(a.lat, a.lon) - distKm(b.lat, b.lon))[0];
@@ -371,15 +371,17 @@ function buildTrend(i, st, hours) {
   }
   const all = [...bk.keys()].sort((a, b) => a - b).map(k => ({ date: (k + .5) * 900e3, d: bk.get(k).s / bk.get(k).n }));
   const res = { history: all.filter(p => p.date >= now() - hours * H), projection: [], slope: null, accel: null, next: null };
-  const last = all.at(-1), fit = all.filter(p => p.date >= now() - FIT_H * H);
-  if (!last || now() - last.date > 3 * H || fit.length < 3) return res;
+  const last = all.at(-1); let fit = all.filter(p => p.date >= now() - FIT_H * H);
+  // Sprünge (Lüftung, verspätet gemeldete Sensorwerte) nicht als Trend verlängern: nur Daten nach dem letzten Sprung.
+  for (let k = fit.length - 1; k > 0; k--) if (Math.abs(fit[k].d - fit[k - 1].d) > JUMP) { fit = fit.slice(k); res.afterJump = true; break; }
+  if (!last || now() - last.date > 3 * H || fit.length < 3 || (last.date - fit[0].date) / H < 1) return res;
   const span = (last.date - fit[0].date) / H, xs = fit.map(p => (p.date - last.date) / H), ys = fit.map(p => p.d);
   let b, c = 0;
   if (span >= 1.5 && fit.length >= 5) {
     const s = [0, 0, 0, 0, 0], t = [0, 0, 0];
     xs.forEach((x, k) => { let p = 1; for (let j = 0; j < 5; j++) { s[j] += p; if (j < 3) t[j] += p * ys[k]; p *= x; } });
     const q = solve3([[s[0], s[1], s[2], t[0]], [s[1], s[2], s[3], t[1]], [s[2], s[3], s[4], t[2]]]); if (!q) return res; b = q[1]; c = q[2];
-  } else if (span >= .75) {
+  } else if (span >= 1) {
     const mx = xs.reduce((a, v) => a + v) / xs.length, my = ys.reduce((a, v) => a + v) / ys.length;
     const den = xs.reduce((a, v) => a + (v - mx) ** 2, 0); if (den < 1e-9) return res; b = xs.reduce((a, v, k) => a + (v - mx) * (ys[k] - my), 0) / den;
   } else return res;
@@ -420,7 +422,7 @@ function renderTrend() {
   if (!i) { $('trendMetrics').innerHTML = ''; chart($('trendChart'), { series: [], empty: 'Warte auf Bau-Werte' }); return; }
   const tr = buildTrend(i, st, S.trendHours), last = tr.history.at(-1), pend = tr.projection.at(-1);
   $('trendMetrics').innerHTML = (last ? metric('Jetzt', sg(last.d), 'g/m³', LEVEL[levelOf(last.d, 5, st)].color) : '')
-    + (tr.slope != null ? metric('Trend', sg(tr.slope, 2), 'g/m³/h', tr.slope > .05 ? C.red : tr.slope < -.05 ? C.green : null) : '')
+    + (tr.slope != null ? metric('Trend', sg(tr.slope, 2), 'g/m³/h', tr.slope > .05 ? C.red : tr.slope < -.05 ? C.green : null) : metric('Trend', 'noch unsicher', tr.afterJump ? '(nach Sprung)' : '(zu wenig Daten)'))
     + (pend ? metric(`In ${HORIZON_H} h (Trend)`, sg(pend.d), 'g/m³', LEVEL[levelOf(pend.d, 5, st)].color) : '')
     + (tr.next ? metric('Nächster Wechsel', `${LEVEL[tr.next.lvl].short} ca. ${tm(new Date(tr.next.date))}`, '', LEVEL[tr.next.lvl].color) : pend ? metric('Nächster Wechsel', `keiner in ${HORIZON_H} h`) : '');
   if (tr.history.length < 2) { chart($('trendChart'), { series: [], empty: 'NOCH ZU WENIG VERLAUF – der Trend erscheint ab etwa 1 Stunde Daten' }); return; }
@@ -437,7 +439,7 @@ function renderTrend() {
     tip: x => { const p = nearest(both, x); if (!p) return ''; const l = LEVEL[levelOf(p.d, 5, st)]; return `<b>${p.date > now() ? 'TREND ' : ''}${wdt(new Date(p.date))}</b><br><span style="color:${l.color}">Δ ${sg(p.d)} g/m³ · ${l.head}</span>`; },
   });
   $('trendLegend').innerHTML = [2, 1, 0].map(k => `<span><em style="background:${LEVEL[k].color};height:2.5px"></em>${LEVEL[k].head.toUpperCase()}</span>`).join('')
-    + `<span><em style="background:repeating-linear-gradient(90deg,${C.dim} 0 4px,transparent 4px 7px)"></em>TREND (LETZTE ${FIT_H} H, MIT BESCHLEUNIGUNG)</span>`;
+    + `<span><em style="background:repeating-linear-gradient(90deg,${C.dim} 0 4px,transparent 4px 7px)"></em>TREND (LETZTE ${FIT_H} H OHNE SPRÜNGE, MIT BESCHLEUNIGUNG)</span>`;
 }
 
 function renderLog() {
