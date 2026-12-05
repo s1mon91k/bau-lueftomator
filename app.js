@@ -5,7 +5,7 @@ const SITE = { lat: 51.9436, lon: 6.8664, name: 'Südlohn' };
 const RADIUS_KM = 20, HISTORY_DAYS = 3;
 const GIST = { user: 's1mon91k', id: '7433e58e9ecf1b984d3b523854f375d6', file: 'bau-lueftomator.json' };
 const DEF = { moderate: 3.5, rhCritical: 85, rhDry: 60 };
-const C = { red: '#f5433d', yellow: '#d9a340', green: '#4dba7a', accent: '#6cb4d4', out: '#c3c8cf', text: '#e3e5e8', dim: '#8c929a', faint: '#5b616a', stroke: '#252a30', stroke2: '#3a4048', grid: 'rgba(255,255,255,.05)' };
+const C = { vent: '#4f94ff', red: '#f5433d', yellow: '#d9a340', green: '#4dba7a', accent: '#6cb4d4', out: '#c3c8cf', text: '#e3e5e8', dim: '#8c929a', faint: '#5b616a', stroke: '#252a30', stroke2: '#3a4048', grid: 'rgba(255,255,255,.05)' };
 const LEVEL = [
   { key: 0, color: C.green, head: 'Lüften nicht nötig', short: 'Nicht nötig' },
   { key: 1, color: C.yellow, head: 'Lüften lohnt sich', short: 'Lohnt sich' },
@@ -56,6 +56,25 @@ function bucket(rs, sec) {
   for (const r of rs) { const k = Math.floor(r.date / 1000 / sec); const b = m.get(k) || { t: 0, h: 0, n: 0 }; b.t += r.t; b.h += r.h; b.n++; m.set(k, b); }
   return [...m.keys()].sort((a, b) => a - b).map(k => { const b = m.get(k); return rd((k + .5) * sec * 1000, b.t / b.n, b.h / b.n); });
 }
+
+/** Der Aqara FP300 meldet Temperatur und Feuchte getrennt und oft nur stündlich; die 5-min-Abfrage liefert dazwischen
+ *  den alten Wert. Je Kanal merken, wann ein Wert wirklich neu war, und abs. Feuchte nur aus zusammenpassenden Werten
+ *  bilden: hat sich die Temperatur seit der letzten Feuchtemeldung um ≥ 0,5 °C geändert, gilt der letzte stimmige Wert. */
+const PAIR_TOL = 0.5;
+function pairSeries(entries) {
+  let tAtH = 0, prev = null;
+  for (const e of entries) {
+    e.newT = !prev || e.t !== prev.t; e.newH = !prev || e.h !== prev.h;
+    if (e.newH) tAtH = e.t;
+    e.tRep = e.newT ? e.date : prev.tRep; e.hRep = e.newH ? e.date : prev.hRep;
+    e.ok = Math.abs(e.t - tAtH) < PAIR_TOL;
+    e.raw = AH(e.t, e.h); e.ah = e.ok || !prev ? e.raw : prev.ah;
+    prev = e;
+  }
+  return entries;
+}
+const age = d => { const m = Math.round((now() - d) / 60e3); return m < 1 ? 'jetzt' : m < 120 ? `vor ${m} min` : `vor ${Math.round(m / 60)} h`; };
+const mmss = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
 
 // ───────────────────────── Zustand ─────────────────────────
 const S = {
@@ -191,11 +210,24 @@ function levelOf(delta, rh, st) {
   if (rh < Math.min(st.rhDry, st.rhCritical - 1)) return 0;
   return delta >= st.moderate ? 1 : 0;
 }
+let indCache = { g: null };
 function indoor() {
   const g = S.gist; if (!g?.room) return null;
-  const entries = (g.entries || []).map(e => ({ date: e[0] * 1000, t: e[1], h: e[2], ah: AH(e[1], e[2]), out: e[3] })).sort((a, b) => a.date - b.date);
-  return { ...g.room, ah: AH(g.room.temperature, g.room.humidity), dp: dew(g.room.temperature, g.room.humidity), entries, last: g.room.lastReading ? +new Date(g.room.lastReading) : (entries.at(-1)?.date ?? null) };
+  if (indCache.g !== g) {
+    const entries = pairSeries((g.entries || []).map(e => ({ date: e[0] * 1000, t: e[1], h: e[2], out: e[3] })).sort((a, b) => a.date - b.date));
+    const log = (g.log || []).map(x => ({ ...x, start: x.start * 1e3, end: x.end * 1e3, afterDate: x.afterDate ? x.afterDate * 1e3 : null })).sort((a, b) => a.start - b.start);
+    indCache = { g, entries, log };
+  }
+  const { entries, log } = indCache, le = entries.at(-1);
+  // Lüftungsstatus aus der Mac-App; ohne Aktualisierung (Mac aus) nach 3 h verwerfen.
+  let vent = g.vent || null;
+  if (vent && now() - (vent.end || vent.plannedEnd) * 1e3 > 3 * H) vent = null;
+  if (vent?.phase === 'running' && now() > vent.plannedEnd * 1e3) vent = { ...vent, phase: 'measuring', end: vent.plannedEnd };
+  if (vent?.phase === 'result' && now() - vent.end * 1e3 > 2 * H) vent = null;
+  return { ...g.room, ah: le && now() - le.date < 30 * 60e3 ? le.ah : AH(g.room.temperature, g.room.humidity), dp: dew(g.room.temperature, g.room.humidity),
+    entries, log, lastE: le, vent, last: g.room.lastReading ? +new Date(g.room.lastReading) : (le?.date ?? null) };
 }
+const ventActive = i => !!i?.vent && (i.vent.phase === 'running' || i.vent.phase === 'measuring');
 function hints(o, i, lvl, delta) {
   const out = [], warmed = rhFrom(i.temperature, o.ah);
   if (delta > 0) out.push([lvl === 0 ? C.dim : C.green, '↯', `Außenluft auf ${n(i.temperature)} °C erwärmt hätte nur ${n(warmed, 0)} % rel. Feuchte.`]);
@@ -204,40 +236,9 @@ function hints(o, i, lvl, delta) {
   if (i.humidity >= settings().rhCritical) out.push([C.red, '!', `Innen ${n(i.humidity, 0)} % rF – Schimmelgefahr an kalten Bauteilen. Taupunkt innen: ${n(i.dp)} °C.`]);
   if (o.dp >= i.temperature - 2 && delta < 0) out.push([C.red, '!', `Tauwassergefahr: Außen-Taupunkt ${n(o.dp)} °C liegt nahe der Innentemperatur.`]);
   if (i.temperature < 5) out.push([C.yellow, '!', 'Unter 5 °C innen trocknet praktisch nichts – Bautrockner oder Heizung einsetzen.']);
-  if (i.last && now() - i.last > 20 * 60e3) out.push([C.yellow, '◷', `Bau-Werte sind von ${dt(new Date(i.last))} – läuft die Mac-App?`]);
   if (now() - o.date > 3 * H) out.push([C.yellow, '◷', 'Außenwert ist älter als 3 h.']);
   return out;
 }
-function riseRate(entries) {
-  const pts = entries.filter(e => e.date > now() - 3 * H);
-  if (pts.length < 4 || pts.at(-1).date - pts[0].date < 1.5 * H) return null;
-  for (let k = 1; k < pts.length; k++) if (pts[k].ah < pts[k - 1].ah - .4) return null;
-  const xs = pts.map(p => (p.date - pts[0].date) / H), ys = pts.map(p => p.ah);
-  const mx = xs.reduce((a, b) => a + b) / xs.length, my = ys.reduce((a, b) => a + b) / ys.length;
-  const num = xs.reduce((a, x, k) => a + (x - mx) * (ys[k] - my), 0), den = xs.reduce((a, x) => a + (x - mx) ** 2, 0);
-  return den > 0 ? num / den : null;
-}
-function detectVents(e, vol, fallbackRise = .1) {
-  const ev = []; let i = 0;
-  while (i < e.length - 1) {
-    const a = e[i], b = e[i + 1];
-    if (b.date - a.date > 20 * 60e3 || a.ah - b.ah < .25) { i++; continue; }
-    let j = i + 1, mi = i + 1;
-    while (j + 1 < e.length && e[j + 1].date - e[j].date <= 20 * 60e3 && e[j + 1].ah <= e[mi].ah + .05 && e[j + 1].date - a.date <= 3 * H) { j++; if (e[j].ah < e[mi].ah) mi = j; }
-    const lo = e[mi], drop = a.ah - lo.ah;
-    if (drop >= .6) {
-      const hrs = Math.max(lo.date - a.date, 5 * 60e3) / H;
-      const win = e.slice(0, i).filter(x => x.date >= a.date - 2 * H);
-      let rise = fallbackRise;
-      if (win.length && a.date - win[0].date >= 45 * 60e3) { const r = (a.ah - win[0].ah) / ((a.date - win[0].date) / H); if (r > 0) rise = Math.min(r, 1); }
-      const air = vol * drop / 1000, evap = vol * rise * hrs / 1000;
-      ev.push({ start: a.date, end: lo.date, a, lo, drop, air, evap, liters: air + evap });
-    }
-    i = Math.max(mi, i + 1);
-  }
-  return ev;
-}
-
 // ───────────────────────── SVG-Diagramme ─────────────────────────
 const charts = new Map();
 function chart(el, spec) { el._spec = spec; if (!charts.has(el)) { const ro = new ResizeObserver(() => drawChart(el)); ro.observe(el); charts.set(el, ro); } drawChart(el); }
@@ -251,7 +252,7 @@ function drawChart(el) {
   const W = el.clientWidth, Hh = el.clientHeight; if (!W || !Hh) return;
   const L = sp.bare ? 0 : 34, R = sp.bare ? 0 : 6, T = sp.bare ? 3 : 14, B = sp.bare ? 3 : 18;
   const xs = sp.series.flatMap(s => s.pts.map(p => p[0]));
-  const ys = sp.series.flatMap(s => s.pts.map(p => p[1])).concat((sp.hrules || []).map(r => r.y));
+  const ys = sp.series.flatMap(s => s.pts.map(p => p[1])).concat((sp.hrules || []).map(r => r.y)).concat((sp.bars || []).flatMap(b => [b.y0 || 0, (b.y0 || 0) + b.y]));
   if (!xs.length) { el.innerHTML = `<div class="empty">${esc(sp.empty || 'Keine Daten')}</div>`; return; }
   const x0 = sp.xMin ?? Math.min(...xs), x1 = sp.xMax ?? Math.max(...xs);
   let y0 = sp.yMin ?? Math.min(...ys), y1 = sp.yMax ?? Math.max(...ys); if (y1 - y0 < .5) { y0 -= .5; y1 += .5; }
@@ -271,7 +272,7 @@ function drawChart(el) {
   for (const b of sp.bands || []) g += `<rect x="${X(b.x0)}" y="${T}" width="${Math.max(1, X(b.x1) - X(b.x0))}" height="${Hh - T - B}" fill="${b.color}"/>`;
   for (const r of sp.hrules || []) g += `<line x1="${L}" x2="${W - R}" y1="${Y(r.y)}" y2="${Y(r.y)}" stroke="${r.color}" stroke-dasharray="${r.dash || '5 4'}" stroke-width="1.2"/>${r.label ? `<text x="${L + 4}" y="${Y(r.y) - 4}" fill="${r.color}" font-size="9" font-family="var(--mono)">${esc(r.label)}</text>` : ''}`;
   for (const v of sp.vrules || []) g += `<line x1="${X(v.x)}" x2="${X(v.x)}" y1="${T}" y2="${Hh - B}" stroke="${v.color}" stroke-dasharray="${v.dash || '2 3'}"/>${v.label ? `<text x="${X(v.x)}" y="${T - 3}" text-anchor="middle" fill="${v.color}" font-size="9" font-family="var(--mono)">${esc(v.label)}</text>` : ''}`;
-  for (const b of sp.bars || []) { const bw = Math.max(3, (X(x0 + b.w) - X(x0)) * .7); g += `<rect x="${X(b.x) - bw / 2}" y="${Y(b.y)}" width="${bw}" height="${Math.max(0, Y(Math.max(y0, 0)) - Y(b.y))}" fill="${C.accent}" opacity=".8"/>`; }
+  for (const b of sp.bars || []) { if (!(b.y > 0)) continue; const bw = Math.max(3, (X(x0 + b.w) - X(x0)) * .7), base = Math.max(b.y0 || 0, y0); g += `<rect x="${X(b.x) - bw / 2}" y="${Y(base + b.y)}" width="${bw}" height="${Math.max(0, Y(base) - Y(base + b.y))}" fill="${b.color || C.accent}" opacity="${b.op ?? .8}"/>`; }
   for (const s of sp.series) {
     if (s.pts.length < 2) continue;
     let d = ''; let prev = null;
@@ -318,14 +319,24 @@ function renderHero() {
     .concat(S.stations.filter(fresh).map(s => [s.id, `${s.name} (${n(distKm(s.lat, s.lon))} km)`]))
     .map(([v, t]) => `<option value="${esc(v)}"${v === S.ref ? ' selected' : ''}>${esc(t)}</option>`).join('');
   if (o) $('outBlock').innerHTML = big('AUSSEN JETZT · GEMESSEN', o.t, o.h, `ABS. ${n(o.ah)} g/m³ · TP ${n(o.dp)} °C`, `${o.label} · ${tm(new Date(o.date))}`) + `<button class="hbtn" data-hist="out">↗ Verlauf anzeigen</button>`;
-  if (i) $('inBlock').innerHTML = big('BAU JETZT · APPLE HOME', i.temperature, i.humidity, `ABS. ${n(i.ah)} g/m³ · TP ${n(i.dp)} °C`, i.last ? `Messung ${dt(new Date(i.last))}` : 'noch keine Messung') + `<button class="hbtn" data-hist="in">↗ Verlauf anzeigen</button>`;
+  if (i) $('inBlock').innerHTML = big('BAU JETZT · APPLE HOME', i.temperature, i.humidity, `ABS. ${n(i.ah)} g/m³ · TP ${n(i.dp)} °C`, i.last ? `Messung ${dt(new Date(i.last))}` : 'noch keine Messung')
+    + (i.lastE ? `<div class="s" title="Der Sensor meldet einen Wert nur bei Änderung – oft nur etwa stündlich. Die abs. Feuchte wird nur aus zusammenpassenden Werten berechnet.">SENSOR NEU: T ${tm(new Date(i.lastE.tRep))} (${age(i.lastE.tRep)}) · rF ${tm(new Date(i.lastE.hRep))} (${age(i.lastE.hRep)})</div>` : '')
+    + `<button class="hbtn" data-hist="in">↗ Verlauf anzeigen</button>`;
   else $('inBlock').innerHTML = `<div class="t">BAU JETZT · APPLE HOME</div><p class="faint small">Noch keine Bau-Werte – die Mac-App lädt sie alle 5 min hoch.</p>`;
-  const hero = $('hero');
-  if (!o || !i) { hero.classList.remove('alarm'); return; }
+  const hero = $('hero'), active = ventActive(i), stale = !!(i?.last && now() - i.last > 15 * 60e3);
+  hero.classList.toggle('vent', active);
+  document.querySelector('.verdict').hidden = active; $('ventBox').hidden = !active;
+  const light = $('light');
+  light.classList.toggle('vent', active); light.classList.toggle('run', active && i.vent.phase === 'running');
+  light.classList.toggle('wait', active && i.vent.phase === 'measuring'); light.classList.toggle('stale', stale && !active);
+  if (active) renderVent(i);
+  $('heroBanner').innerHTML = (stale ? `<div class="banner s">⚠ BAU-WERTE VERALTET · LETZTE MESSUNG ${dt(new Date(i.last))} (${age(i.last)})<span class="r">LÄUFT DIE MAC-APP? INTERNET?</span></div>` : '')
+    + (i?.vent?.phase === 'result' ? `<div class="banner v">≋ LETZTE LÜFTUNG ${tm(new Date(i.vent.start * 1e3))}–${tm(new Date(i.vent.end * 1e3))}<span class="r" style="color:${C.vent}">${i.vent.drop != null ? sg(-i.vent.drop, 2) + ' g/m³ · ' : ''}≈ ${n(i.vent.liters ?? 0, 2)} L RAUS</span></div>` : '');
+  if (!o || !i) { hero.classList.remove('alarm'); if (active) document.title = '💨 Bau Lüftomator'; return; }
   const delta = i.ah - o.ah, lvl = levelOf(delta, i.humidity, st), L = LEVEL[lvl], helps = delta >= st.moderate;
-  hero.classList.toggle('alarm', lvl === 2);
+  hero.classList.toggle('alarm', lvl === 2 && !active);
   $('heroSub').textContent = `Raum: ${i.name} · Grün = nicht nötig · Gelb = lohnt sich · Rot = dringend lüften`;
-  for (const el of $('light').children) { const on = +el.dataset.l === lvl; el.className = on ? 'on' + (lvl === 2 ? ' blink' : '') : ''; el.style.setProperty('--c', LEVEL[+el.dataset.l].color); }
+  for (const el of $('light').children) { const on = +el.dataset.l === lvl; el.className = on && !active ? 'on' + (lvl === 2 ? ' blink' : '') : ''; el.style.setProperty('--c', LEVEL[+el.dataset.l].color); }
   const hl = $('headline'); hl.textContent = lvl === 2 && !helps ? 'Feuchte kritisch!' : L.head; hl.style.color = L.color;
   const rhs = n(i.humidity, 0) + ' %';
   $('message').textContent = lvl === 2 ? (helps ? `Die Raumfeuchte ist mit ${rhs} kritisch und die Außenluft deutlich trockener – jetzt kräftig querlüften. Jeder Kubikmeter Luftaustausch trägt rund ${n(delta)} g Wasser hinaus.`
@@ -340,8 +351,25 @@ function renderHero() {
   const mx = Math.max(i.ah, o.ah, 10) * 1.1, row = (lab, c, t, h, ah, dp) => `<tr><td><span class="lbl" style="--c:${c}">${lab}</span></td><td>${n(t)}<u>°C</u></td><td>${n(h, 0)}<u>%</u></td><td><b>${n(ah)}</b><u>g/m³</u></td><td>${n(dp)}<u>°C</u></td><td class="meter" style="--c:${c}"><div><i style="width:${Math.min(ah / mx, 1) * 100}%"></i></div></td></tr>`;
   $('cmp').innerHTML = `<table><tr><th></th><th>TEMP</th><th>REL. F.</th><th>ABS. FEUCHTE</th><th>TAUPUNKT</th><th></th></tr>${row('AUSSEN', C.out, o.t, o.h, o.ah, o.dp)}${row('INNEN', C.accent, i.temperature, i.humidity, i.ah, i.dp)}</table>`;
   $('hints').innerHTML = hints(o, i, lvl, delta).map(([c, s, t]) => `<li><b style="color:${c}">${s}</b><span>${esc(t)}</span></li>`).join('');
-  document.title = `${['🟢', '🟡', '🔴'][lvl]} Bau Lüftomator`;
+  document.title = `${active ? '💨' : ['🟢', '🟡', '🔴'][lvl]} Bau Lüftomator`;
 }
+/** Statt der Empfehlung: Lüftung läuft (Timer) bzw. Warten auf neue Messwerte beider Kanäle. */
+function renderVent(i) {
+  const v = i.vent, t0 = v.start * 1e3;
+  if (v.phase === 'running') {
+    $('ventBox').innerHTML = `<div class="vhead">Lüftung läuft</div><div class="vtimer"><span id="ventTimer">${mmss(now() - t0)}</span><small>MIN</small></div>
+      <div class="vsub">SEIT ${tm(new Date(t0))} · ENDET AUTOMATISCH ${tm(new Date(v.plannedEnd * 1e3))}</div>
+      <p class="msg">Ampel pausiert. Fenster ganz auf, am besten quer durchs Haus – 5 bis 15 Minuten reichen. Beenden mit „Fenster zu“ in der Mac-App.</p>`;
+    return;
+  }
+  const end = (v.end || v.plannedEnd) * 1e3, le = i.lastE;
+  const ch = (name, nw, last) => `<div class="vch${nw ? ' ok' : ''}"><i></i><span>${name}</span>${nw ? 'NEU ' + tm(new Date(nw * 1e3)) : 'AUSSTEHEND' + (last ? ' · ZULETZT ' + tm(new Date(last)) : '')}</div>`;
+  $('ventBox').innerHTML = `<div class="vhead">Warte auf neue Messwerte</div>
+    <div class="vsub">GELÜFTET ${tm(new Date(t0))}–${tm(new Date(end))} · ${Math.max(1, Math.round((end - t0) / 60e3))} MIN</div>
+    <p class="msg">Der Sensor meldet Temperatur und Feuchte getrennt und oft nur stündlich. Das Ergebnis erscheint, sobald beide nach dem Lüften neu gemeldet haben – bis dahin ist die Ampel pausiert.</p>
+    <div class="vchs">${ch('TEMPERATUR', v.tNew, le?.tRep)}${ch('FEUCHTE', v.hNew, le?.hRep)}</div>`;
+}
+setInterval(() => { const el = $('ventTimer'), v = S.gist?.vent; if (el && v) el.textContent = mmss(now() - v.start * 1e3); }, 1000);
 function scaleBar(title, v, unit, lo, hi, bands, cap, dig) {
   const px = x => (Math.min(Math.max(x, lo), hi) - lo) / (hi - lo) * 100; let from = lo, segs = '';
   for (const [to, c] of bands) { segs += `<div class="seg3" style="left:${px(from)}%;width:${px(to) - px(from)}%;background:${c}66"></div>`; from = to; }
@@ -352,7 +380,7 @@ function big(title, t, h, d, s) {
 }
 
 // ───────────────────────── Ampel-Verlauf + Trend ─────────────────────────
-const FIT_H = 5, HORIZON_H = 3, JUMP = 0.4, REBOUND_H = 2;
+const FIT_H = 5, HORIZON_H = 3, JUMP = 0.3, REBOUND_H = 2, T_DROP = 0.8;
 function trendStation() {
   const o = outdoorRef(); let s = o?.id ? S.stations.find(x => x.id === o.id) : null;
   if (!s) s = S.stations.filter(x => x.src === 'dwd' && fresh(x)).sort((a, b) => distKm(a.lat, a.lon) - distKm(b.lat, b.lon))[0];
@@ -366,8 +394,8 @@ function outAHAt(hist, t, fb) {
   const a = hist[lo], b = hist[hi], f = (t - a.date) / ((b.date - a.date) || 1); return a.ah + (b.ah - a.ah) * f;
 }
 /** Ohne Lüften steigt die Innenfeuchte nur (Estrich/Wände geben Wasser ab):
- *  Rate nur aus dem Anstieg der Innenfeuchte, Lüftungsdellen + Wiederanstieg danach ignoriert,
- *  Projektion nie fallend, Außenluft konstant angenommen. */
+ *  Rate nur aus dem Anstieg zwischen stimmigen Feuchtemeldungen, Lüftungsdellen + Wiederanstieg danach ignoriert,
+ *  abs. Feuchte nie fallend, Außenluft konstant; rel. Feuchte mit dem Temperaturtrend der letzten 2 h (z. B. Heizen). */
 function buildTrend(i, st, hours) {
   const hist = (trendStation()?.history || []).slice().sort((a, b) => a.date - b.date);
   const start = now() - Math.max(hours, FIT_H) * H, bk = new Map();
@@ -378,15 +406,14 @@ function buildTrend(i, st, hours) {
   const all = [...bk.keys()].sort((a, b) => a - b).map(k => { const b = bk.get(k); return { date: (k + .5) * 900e3, d: b.d / b.n, ind: b.i / b.n, rh: b.h / b.n, t: b.t / b.n }; });
   const res = { history: all.filter(p => p.date >= now() - hours * H), projection: [], slope: null, accel: null, next: null };
   const last = all.at(-1); if (!last || now() - last.date > 3 * H) return res;
+  const anchors = i.entries.filter(e => e.date >= now() - FIT_H * H && e.newH && e.ok);
   const steps = []; let lastDrop = null;
-  for (let k = 1; k < all.length; k++) {
-    if (all[k].date < now() - FIT_H * H) continue;
-    const dt = (all[k].date - all[k - 1].date) / H; if (dt > 1) continue;
-    const dd = all[k].ind - all[k - 1].ind;
-    if (dd < -JUMP) { lastDrop = all[k].date; res.afterJump = true; continue; }
-    if (dd > JUMP) continue;
-    if (lastDrop && all[k].date - lastDrop < REBOUND_H * H) continue;
-    steps.push({ mid: all[k - 1].date + dt * H / 2, dt, rise: Math.max(dd, 0) });
+  for (let k = 1; k < anchors.length; k++) {
+    const a = anchors[k - 1], b = anchors[k], dt = (b.date - a.date) / H; if (dt > 2) continue;
+    const dd = b.ah - a.ah;
+    if (dd < -JUMP) { lastDrop = b.date; res.afterJump = true; continue; }
+    if (lastDrop && b.date - lastDrop < REBOUND_H * H) continue;
+    steps.push({ mid: a.date + dt * H / 2, dt, rise: Math.min(Math.max(dd, 0), dt) });
   }
   const total = steps.reduce((a, x) => a + x.dt, 0); if (total < 1) return res;
   const rate = steps.reduce((a, x) => a + x.rise, 0) / total;
@@ -401,12 +428,17 @@ function buildTrend(i, st, hours) {
   const rateNow = Math.max(0, rate + acc * (last.date - meanMid) / H);
   acc = Math.min(Math.max(acc, -rateNow / HORIZON_H), .5);
   res.slope = rateNow; res.accel = acc;
+  // Temperaturtrend der letzten 2 h (nicht direkt nach einer Lüftung – da steigt sie nur zurück)
+  const le = i.lastE, rec = i.entries.filter(e => e.date >= now() - 2 * H);
+  let tSlope = 0; const f = rec.find(e => e.newT);
+  if (le && f && le.date - f.date >= H && !rec.some((e, k) => k && e.t <= rec[k - 1].t - T_DROP)) tSlope = Math.min(Math.max((le.t - f.t) / ((le.date - f.date) / H), -1), 1.5);
+  res.tSlope = tSlope;
   const cur = levelOf(last.d, last.rh, st), step = 1 / 6; res.projection = [last];
   let y = last.d;
   for (let x = 0; x < HORIZON_H - 1e-9;) {
     y = Math.min(y + Math.max(0, rateNow + acc * (x + step / 2)) * step, 25); x += step;
-    // Innenfeuchte steigt → rel. Feuchte bei gleichbleibender Temperatur hochrechnen
-    const rh = Math.min(100, rhFrom(last.t, last.ind + (y - last.d)));
+    // Innenfeuchte steigt → rel. Feuchte mit dem Temperaturtrend hochrechnen
+    const rh = Math.min(100, rhFrom((le?.t ?? last.t) + Math.min(Math.max(tSlope * x, -3), 3), (le?.ah ?? last.ind) + (y - last.d)));
     const p = { date: last.date + x * H, d: y, rh }; res.projection.push(p);
     if (!res.next && levelOf(y, rh, st) !== cur) res.next = { date: p.date, lvl: levelOf(y, rh, st) };
   }
@@ -452,17 +484,25 @@ function renderTrend() {
 }
 
 function renderLog() {
-  const i = indoor(); if (!i) { $('logMetrics').innerHTML = ''; chart($('logBars'), { series: [], empty: 'Warte auf Bau-Werte' }); return; }
-  const ev = detectVents(i.entries, i.volume, riseRate(i.entries) ?? .1), week = ev.filter(e => e.start > now() - 7 * 86400e3), sum = a => a.reduce((x, e) => x + e.liters, 0);
-  $('logSub').textContent = `Automatisch erkannt: abs. Feuchte im Bau fällt schlagartig · Luftvolumen ${n(i.volume, 0)} m³`;
-  $('logMetrics').innerHTML = metric('Lüftungen 7 T', String(week.length), '×') + metric('Wasser 7 T', n(sum(week)), 'L', C.accent) + metric('Wasser gesamt', n(sum(ev)), 'L') + metric('Ø je Lüftung', ev.length ? n(sum(ev) / ev.length) : '–', 'L');
-  const days = new Map(); for (const e of ev) { const d = new Date(e.start); d.setHours(12, 0, 0, 0); days.set(+d, (days.get(+d) || 0) + e.liters); }
-  const keys = [...days.keys()].sort((a, b) => a - b).slice(-14);
-  chart($('logBars'), keys.length ? { label: 'Liter pro Tag', series: [{ pts: keys.map(k => [k, 0]), color: 'transparent' }], bars: keys.map(k => ({ x: k, y: days.get(k), w: 86400e3 })), yMin: 0, xMin: (keys[0] - 86400e3), xMax: (keys.at(-1) + 86400e3) }
-    : { series: [], empty: 'NOCH KEINE LÜFTUNG ERKANNT' });
-  $('logTable').innerHTML = ev.length ? `<div class="logwrap"><table class="log"><tr><th>ZEIT</th><th>DAUER</th><th>ABS. FEUCHTE</th><th>TEMP</th><th>WASSER</th></tr>${[...ev].reverse().map(e =>
-    `<tr title="Luftaustausch ${n(e.air)} L + Nachverdunstung ${n(e.evap)} L · rF ${n(e.a.h, 0)} → ${n(e.lo.h, 0)} %"><td class="faint">${dt(new Date(e.start))}</td><td>${Math.max(5, Math.round((e.end - e.start) / 60e3))} min</td><td>${n(e.a.ah)}→${n(e.lo.ah)}</td><td class="faint">${n(e.a.t)}→${n(e.lo.t)}</td><td class="w">${n(e.liters)} L</td></tr>`).join('')}</table></div>`
-    : `<p class="faint small">Sobald die absolute Feuchte im Bau innerhalb kurzer Zeit um mindestens 0,6 g/m³ fällt, erscheint die Lüftung hier – mit Dauer, Feuchte vorher/nachher und geschätzter Wassermenge.</p>`;
+  const i = indoor(); if (!i) { $('logMetrics').innerHTML = ''; $('logTable').innerHTML = ''; chart($('logBars'), { series: [], empty: 'Warte auf Bau-Werte' }); return; }
+  const ev = i.log, done = ev.filter(e => !e.pending), sum = a => a.reduce((x, e) => x + e.liters, 0);
+  const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+  const today = done.filter(e => e.start >= +t0), week = done.filter(e => e.start > now() - 7 * 86400e3);
+  $('logSub').textContent = `Per Knopf in der Mac-App protokolliert oder am Temperatursturz vermutet · Luftvolumen ${n(i.volume, 0)} m³`;
+  $('logMetrics').innerHTML = metric('Wasser heute', n(sum(today), 2), 'L', C.accent) + metric('Wasser 7 T', n(sum(week)), 'L') + metric('Lüftungen 7 T', String(week.length), '×') + metric('Ø je Lüftung', week.length ? n(sum(week) / week.length, 2) : '–', 'L');
+  // Wasser pro Tag, 14 Tage: bestätigt unten kräftig, nur vermutet blass darüber
+  const days = []; for (let k = 13; k >= 0; k--) { const d = new Date(t0); d.setDate(d.getDate() - k); d.setHours(12); days.push({ x: +d, c: 0, s: 0 }); }
+  for (const e of done) { const d = new Date(e.start); d.setHours(12, 0, 0, 0); const b = days.find(x => x.x === +d); if (b) b[e.confirmed ? 'c' : 's'] += e.liters; }
+  chart($('logBars'), { label: 'Liter pro Tag', yMin: 0, series: [{ pts: days.map(d => [d.x, 0]), color: 'transparent' }],
+    bars: days.flatMap(d => [{ x: d.x, y: d.c, w: 86400e3 }, { x: d.x, y: d.s, y0: d.c, w: 86400e3, op: .3 }]),
+    xMin: days[0].x - 43200e3, xMax: days.at(-1).x + 43200e3,
+    tip: x => { const d = days.reduce((b, p) => Math.abs(p.x - x) < Math.abs(b.x - x) ? p : b); return `<b>${pad(new Date(d.x).getDate())}.${pad(new Date(d.x).getMonth() + 1)}.</b><br><span style="color:${C.accent}">${n(d.c + d.s, 2)} L</span>${d.s ? ` (davon ${n(d.s, 2)} L vermutet)` : ''}`; } });
+  const kind = e => e.kind === 'manual' ? `<td class="k" style="color:${C.vent}">KNOPF</td>` : e.confirmed ? '<td class="k">ERKANNT ✓</td>' : '<td class="k faint">VERMUTET</td>';
+  $('logTable').innerHTML = ev.length ? `<div class="logwrap"><table class="log"><tr><th>ZEIT</th><th>ART</th><th>ABS. FEUCHTE</th><th>TEMP</th><th>WASSER</th></tr>${[...ev].reverse().map(e =>
+    `<tr title="${e.pending ? 'Warte auf neue Temperatur- und Feuchtemeldung' : `Luftaustausch ${n(e.air, 2)} L + Nachverdunstung ${n(e.evap, 2)} L · rF ${n(e.rhBefore, 0)} → ${n(e.rhAfter, 0)} %${e.estimated ? ' · geschätzt' : ''}${e.kind === 'auto' ? ' · Zeitfenster geschätzt (Sensor meldet verzögert)' : ''}`}">
+      <td class="faint">${e.kind === 'auto' ? '~' : ''}${dt(new Date(e.start))}–${tm(new Date(e.end))}</td>${kind(e)}<td>${n(e.ahBefore)}→${e.ahAfter != null ? n(e.ahAfter) : '…'}</td><td class="faint">${n(e.tBefore)}→${e.tAfter != null ? n(e.tAfter) : '…'}</td>
+      <td class="w"${e.confirmed ? '' : ' style="opacity:.6"'}>${e.pending ? 'misst …' : (e.estimated ? '~' : '') + n(e.liters, 2) + ' L'}</td></tr>`).join('')}</table></div>`
+    : `<p class="faint small">Noch keine Lüftung. In der Mac-App vor dem Lüften „Ich lüfte jetzt“ drücken – Lüftungen ohne Knopf werden am schnellen Temperatursturz vermutet.</p>`;
 }
 
 function renderHistory() {
@@ -471,17 +511,25 @@ function renderHistory() {
   const i = indoor(); const empty = 'NOCH ZU WENIG DATEN';
   if (!i || i.entries.length < 2) { for (const id of ['hAH', 'hRH', 'hT']) chart($(id), { series: [], empty }); $('histMetrics').innerHTML = ''; return; }
   const start = now() - S.histHours * H, raw = i.entries.filter(e => e.date >= start);
-  const ind = S.histHours > 72 ? bucket(raw, 1200) : raw;
+  // lange Zeiträume: 20-min-Mittel (abs. Feuchte aus den stimmigen Werten mitteln)
+  let ind = raw;
+  if (S.histHours > 72) {
+    const m = new Map(); for (const e of raw) { const k = Math.floor(e.date / 1200e3), b = m.get(k) || { t: 0, h: 0, a: 0, n: 0 }; b.t += e.t; b.h += e.h; b.a += e.ah; b.n++; m.set(k, b); }
+    ind = [...m.keys()].sort((a, b) => a - b).map(k => { const b = m.get(k); return { date: (k + .5) * 1200e3, t: b.t / b.n, h: b.h / b.n, ah: b.a / b.n }; });
+  }
   const outPts = raw.filter(e => e.out != null).map(e => [e.date, e.out]);
-  const ev = detectVents(raw, i.volume, riseRate(i.entries) ?? .1);
-  const vr = ev.map(e => ({ x: e.start, color: C.red + '88', label: n(e.liters) + ' L' }));
-  const gap = 40 * 60e3, base = { xMin: start, xMax: now(), tip: x => { const r = nearest(ind, x); return r ? `<b>${dt(new Date(r.date))}</b><br>${n(r.t)} °C · ${n(r.h, 0)} %<br><span style="color:${C.accent}">abs. ${n(r.ah)} g/m³</span>` : ''; } };
+  const ev = i.log.filter(e => e.start >= start && !e.pending);
+  const bands = ev.map(e => ({ x0: e.start, x1: Math.max(e.end, e.start + 300e3), color: C.vent + (e.confirmed ? '33' : '14') }));
+  const vr = ev.map(e => ({ x: e.start, color: e.confirmed ? C.vent : C.faint, dash: '0', label: n(e.liters, 2) + ' L' }));
+  // Lücken (z. B. Verbindungsabbruch) nicht überbrücken
+  const gap = S.histHours > 72 ? 50 * 60e3 : 20 * 60e3;
+  const base = { xMin: start, xMax: now(), bands, tip: x => { const r = nearest(ind, x); return r ? `<b>${dt(new Date(r.date))}</b><br>${n(r.t)} °C · ${n(r.h, 0)} %<br><span style="color:${C.accent}">abs. ${n(r.ah)} g/m³</span>` : ''; } };
   chart($('hAH'), { ...base, label: 'Absolute Feuchte', series: [{ pts: outPts, color: C.out, dash: '4 3', width: 1.2, gap }, { pts: ind.map(r => [r.date, r.ah]), color: C.accent, width: 1.6, gap }], vrules: vr });
-  chart($('hRH'), { ...base, label: 'Relative Feuchte', series: [{ pts: ind.map(r => [r.date, r.h]), color: C.text, width: 1.4, gap }], hrules: [{ y: 80, color: C.red + 'aa', dash: '3 3', label: '80 % SCHIMMELGRENZE' }], vrules: vr.map(v => ({ ...v, label: '' })) });
-  chart($('hT'), { ...base, label: 'Temperatur', series: [{ pts: ind.map(r => [r.date, r.t]), color: C.text, width: 1.4, gap }], vrules: vr.map(v => ({ ...v, label: '' })) });
+  chart($('hRH'), { ...base, label: 'Relative Feuchte', series: [{ pts: ind.map(r => [r.date, r.h]), color: C.text, width: 1.4, gap }], hrules: [{ y: 80, color: C.red + 'aa', dash: '3 3', label: '80 % SCHIMMELGRENZE' }] });
+  chart($('hT'), { ...base, label: 'Temperatur', series: [{ pts: ind.map(r => [r.date, r.t]), color: C.text, width: 1.4, gap }] });
   const f = raw[0], l = raw.at(-1);
-  $('histMetrics').innerHTML = f && l ? metric('rF min / max', `${n(Math.min(...raw.map(r => r.h)), 0)} / ${n(Math.max(...raw.map(r => r.h)), 0)}`, '%') + metric('Trend rF', sg(l.h - f.h, 0), '%-P') + metric('Trend abs.', sg(l.ah - f.ah), 'g/m³') + metric('Messungen', String(raw.length)) + metric('Lüftungen', String(ev.length), '×') + metric('Wasser raus', n(ev.reduce((a, e) => a + e.liters, 0)), 'L', C.accent) : '';
-  $('histSub').textContent = `Apple Home, alle 5 min · zuletzt ${i.last ? dt(new Date(i.last)) : '–'}`;
+  $('histMetrics').innerHTML = f && l ? metric('rF min / max', `${n(Math.min(...raw.map(r => r.h)), 0)} / ${n(Math.max(...raw.map(r => r.h)), 0)}`, '%') + metric('Trend rF', sg(l.h - f.h, 0), '%-P') + metric('Trend abs.', sg(l.ah - f.ah), 'g/m³') + metric('Messungen', String(raw.length)) + metric('Lüftungen', String(ev.length), '×') + metric('Wasser raus', n(ev.reduce((a, e) => a + e.liters, 0), 2), 'L', C.accent) : '';
+  $('histSub').textContent = `Apple Home, alle 5 min · abs. Feuchte nur aus zusammenpassenden Werten · zuletzt ${i.last ? dt(new Date(i.last)) : '–'}`;
 }
 
 function renderStations() {

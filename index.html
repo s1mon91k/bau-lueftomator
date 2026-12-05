@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261205011205">
+<link rel="stylesheet" href="style.css?v=20261205222841">
 </head>
 <body>
 <header class="top">
@@ -52,9 +52,11 @@
         <div class="delta"><span class="mono big2" id="delta">–</span><span class="mono faint small">Δ ABS. FEUCHTE INNEN − AUSSEN</span></div>
         <div class="scale" id="scale"></div>
       </div>
+      <div class="ventbox" id="ventBox" hidden></div>
       <div class="bigblock" id="outBlock"></div>
       <div class="bigblock indoor" id="inBlock"></div>
     </div>
+    <div id="heroBanner"></div>
     <div class="inset table" id="cmp"></div>
     <ul class="hints" id="hints"></ul>
   </section>
@@ -72,12 +74,13 @@
   <div class="two">
     <section class="panel">
       <div class="ph">
-        <div class="ch"><span class="ci">☰</span><div><h2>Lüftungs-Log</h2><p id="logSub">Automatisch erkannt: abs. Feuchte im Bau fällt schlagartig</p></div></div>
+        <div class="ch"><span class="ci">☰</span><div><h2>Lüftungs-Log</h2><p id="logSub">Per Knopf in der Mac-App protokolliert oder am Temperatursturz vermutet</p></div></div>
       </div>
       <div class="inset metrics" id="logMetrics"></div>
+      <h3 class="mono">WASSER PRO TAG · 14 TAGE <span class="faint">· KRÄFTIG = BESTÄTIGT · BLASS = VERMUTET</span></h3>
       <div class="fig" id="logBars" style="height:100px"></div>
       <div id="logTable"></div>
-      <p class="faint small">Wasser ≈ Luftvolumen × Feuchteabfall + Nachverdunstung aus Bauteilen während der Lüftung (aus dem Anstieg davor). Schätzung.</p>
+      <p class="faint small">Wasser ≈ Luftvolumen × Abfall der abs. Feuchte (stimmiges Wertepaar vorher → erstes nachher) + Nachverdunstung bis zur Messung. Vermutete Lüftungen werden in der Mac-App bestätigt oder verworfen.</p>
     </section>
 
     <section class="panel" id="verlauf">
@@ -133,6 +136,6 @@
   </div>
 </div>
 <div class="tip mono" id="tooltip" hidden></div>
-<script src="app.js?v=20261205011205"></script>
+<script src="app.js?v=20261205222841"></script>
 </body>
 </html>

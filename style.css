@@ -60,6 +60,33 @@ select{font:500 10.5px var(--mono);background:var(--inset);color:var(--accent);b
 .light i.on.blink{animation:blink 1.6s ease-in-out infinite;box-shadow:0 0 22px var(--c)}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
 @media (prefers-reduced-motion:reduce){.light i.on.blink{animation:none}}
+/* Lüftung läuft / Warten auf neue Werte: einzige Farbe außerhalb der Ampel */
+:root{--vent:#4f94ff}
+.panel.vent{border:2px solid rgba(79,148,255,.8);background:linear-gradient(rgba(79,148,255,.07),rgba(79,148,255,.07)),var(--panel)}
+.light.vent{border-color:rgba(79,148,255,.5)}
+.light.vent i{border-color:rgba(79,148,255,.4);background:transparent;box-shadow:none}
+.light.vent.run i{animation:ventrun 1.5s linear infinite}
+.light.vent.run i:nth-child(2){animation-delay:.5s}.light.vent.run i:nth-child(3){animation-delay:1s}
+@keyframes ventrun{0%{background:var(--vent);border-color:var(--vent);box-shadow:0 0 26px var(--vent)}40%,100%{background:transparent;border-color:rgba(79,148,255,.4);box-shadow:none}}
+.light.vent.wait i{animation:ventwait 3.2s ease-in-out infinite}
+.light.vent.wait i:nth-child(2){animation-delay:.25s}.light.vent.wait i:nth-child(3){animation-delay:.5s}
+@keyframes ventwait{0%,100%{background:rgba(79,148,255,.1)}50%{background:rgba(79,148,255,.6);box-shadow:0 0 14px rgba(79,148,255,.5)}}
+@media (prefers-reduced-motion:reduce){.light.vent i{animation:none!important;background:rgba(79,148,255,.45)}}
+.light.stale{opacity:.35}
+.ventbox .vhead{font-size:clamp(26px,3.2vw,36px);font-weight:700;line-height:1.1;margin-bottom:10px;color:var(--vent)}
+.ventbox .vtimer{font:500 46px/1.1 var(--mono)}
+.ventbox .vtimer small{font-size:15px;color:var(--dim);margin-left:6px}
+.ventbox .vsub{font:11px var(--mono);color:var(--dim);margin:6px 0 10px}
+.vchs{background:var(--inset);border:1px solid rgba(79,148,255,.3);border-radius:4px;padding:10px 12px;display:grid;gap:6px;max-width:440px}
+.vch{font:500 11px var(--mono);color:var(--faint);display:flex;gap:8px;align-items:center}
+.vch span{width:96px;color:var(--text)}
+.vch i{width:9px;height:9px;border-radius:50%;border:1.5px dashed var(--faint);animation:blink 1.6s ease-in-out infinite}
+.vch.ok{color:var(--text)}.vch.ok i{border:0;background:var(--vent);animation:none}
+.banner{font:600 11px var(--mono);border-radius:4px;padding:9px 12px;margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.banner.v{color:var(--vent);background:rgba(79,148,255,.08);border:1px solid rgba(79,148,255,.4)}
+.banner.s{color:var(--yellow);background:rgba(217,163,64,.08);border:1px solid rgba(217,163,64,.4)}
+.banner .r{margin-left:auto;color:var(--dim);font-weight:500}
+table.log td.k{font-size:9.5px;font-weight:600}
 .headline{font-size:clamp(26px,3.2vw,36px);font-weight:700;line-height:1.1;margin-bottom:10px}
 .msg{color:var(--dim);font-size:13px;margin:0 0 12px;max-width:60ch}
 .delta{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
