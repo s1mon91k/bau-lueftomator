@@ -165,3 +165,5 @@ footer{max-width:1500px;margin:0 auto;padding:0 max(3vw,14px) 30px;font-size:9.5
 .hbtn{margin-top:10px;font:600 10.5px var(--mono);color:var(--accent);background:none;border:1px solid rgba(108,180,212,.5);border-radius:4px;padding:6px 10px;cursor:pointer;min-height:32px}
 .hbtn:hover{background:rgba(108,180,212,.12)}
 
+
+.sc{margin-top:10px}.scale .lab.top{margin:0 0 3px}.scale .lab.top b{color:var(--text);font-weight:600}
