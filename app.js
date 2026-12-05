@@ -321,7 +321,8 @@ function renderHero() {
     .concat(S.stations.filter(fresh).map(s => [s.id, `${s.name} (${n(distKm(s.lat, s.lon))} km)`]))
     .map(([v, t]) => `<option value="${esc(v)}"${v === S.ref ? ' selected' : ''}>${esc(t)}</option>`).join('');
   if (o) $('outBlock').innerHTML = big('AUSSEN JETZT · GEMESSEN', o.t, o.h, `ABS. ${n(o.ah)} g/m³ · TP ${n(o.dp)} °C`, `${o.label} · ${tm(new Date(o.date))}`) + `<button class="hbtn" data-hist="out">↗ Verlauf anzeigen</button>`;
-  if (i) $('inBlock').innerHTML = big('BAU JETZT · APPLE HOME', i.temperature, i.humidity, `ABS. ${n(i.ah)} g/m³ · TP ${n(i.dp)} °C`, i.last ? `Messung ${dt(new Date(i.last))}` : 'noch keine Messung')
+  const rhC = i ? (i.humidity >= st.rhCritical ? C.red : i.humidity < Math.min(st.rhDry, st.rhCritical - 1) ? C.green : C.yellow) : null;
+  if (i) $('inBlock').innerHTML = big('BAU JETZT · APPLE HOME', i.temperature, i.humidity, `ABS. ${n(i.ah)} g/m³ · TP ${n(i.dp)} °C`, i.last ? `Messung ${dt(new Date(i.last))}` : 'noch keine Messung', rhC)
     + (i.lastE ? `<div class="s" title="Der Sensor meldet einen Wert nur bei Änderung – oft nur etwa stündlich. Die abs. Feuchte wird nur aus zusammenpassenden Werten berechnet.">SENSOR NEU: T ${tm(new Date(i.lastE.tRep))} (${age(i.lastE.tRep)}) · rF ${tm(new Date(i.lastE.hRep))} (${age(i.lastE.hRep)})</div>` : '')
     + `<button class="hbtn" data-hist="in">↗ Verlauf anzeigen</button>`;
   else $('inBlock').innerHTML = `<div class="t">BAU JETZT · APPLE HOME</div><p class="faint small">Noch keine Bau-Werte – die Mac-App lädt sie alle 5 min hoch.</p>`;
@@ -378,8 +379,9 @@ function scaleBar(title, v, unit, lo, hi, bands, cap, dig) {
   for (const [to, c] of bands) { segs += `<div class="seg3" style="left:${px(from)}%;width:${px(to) - px(from)}%;background:${c}66"></div>`; from = to; }
   return `<div class="sc"><div class="lab top"><span>${title}</span><b>${n(v, dig)} ${unit}</b></div><div class="bar">${segs}<div class="mk" style="left:calc(${px(v)}% - 1px)"></div></div><div class="lab"><span>${n(lo, 0)}</span><span>${cap}</span><span>${n(hi, 0)}</span></div></div>`;
 }
-function big(title, t, h, d, s) {
-  return `<div class="t">${esc(title)}</div><div class="v"><span>${n(t)}</span><small>°C</small></div><div class="v"><span>${n(h, 0)}</span><small>% rF</small></div><div class="d">${esc(d)}</div><div class="s">${esc(s)}</div>`;
+/** hc: eigene Farbe für die rel. Feuchte (Zone trocken / unkritisch / kritisch wie auf der Skala). */
+function big(title, t, h, d, s, hc) {
+  return `<div class="t">${esc(title)}</div><div class="v"><span>${n(t)}</span><small>°C</small></div><div class="v"><span${hc ? ` style="color:${hc}"` : ''}>${n(h, 0)}</span><small>% rF</small></div><div class="d">${esc(d)}</div><div class="s">${esc(s)}</div>`;
 }
 
 // ───────────────────────── Ampel-Verlauf + Trend ─────────────────────────
