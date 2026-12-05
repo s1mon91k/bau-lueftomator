@@ -4,7 +4,7 @@
 const SITE = { lat: 51.9436, lon: 6.8664, name: 'Südlohn' };
 const RADIUS_KM = 20, HISTORY_DAYS = 3;
 const GIST = { user: 's1mon91k', id: '7433e58e9ecf1b984d3b523854f375d6', file: 'bau-lueftomator.json' };
-const DEF = { moderate: 3.5, rhCritical: 80, rhDry: 60 };
+const DEF = { moderate: 3.5, rhCritical: 85, rhDry: 60 };
 const C = { red: '#f5433d', yellow: '#d9a340', green: '#4dba7a', accent: '#6cb4d4', out: '#c3c8cf', text: '#e3e5e8', dim: '#8c929a', faint: '#5b616a', stroke: '#252a30', stroke2: '#3a4048', grid: 'rgba(255,255,255,.05)' };
 const LEVEL = [
   { key: 0, color: C.green, head: 'Lüften nicht nötig', short: 'Nicht nötig' },
