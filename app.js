@@ -335,7 +335,7 @@ function renderHero() {
   if (active) renderVent(i);
   $('heroBanner').innerHTML = (stale ? `<div class="banner s">⚠ BAU-WERTE VERALTET · LETZTE MESSUNG ${dt(new Date(i.last))} (${age(i.last)})<span class="r">LÄUFT DIE MAC-APP? INTERNET?</span></div>` : '')
     + (i?.vent?.phase === 'result' ? `<div class="banner v">≋ LETZTE LÜFTUNG ${tm(new Date(i.vent.start * 1e3))}–${tm(new Date(i.vent.end * 1e3))}<span class="r" style="color:${C.vent}">${i.vent.drop != null ? sg(-i.vent.drop, 2) + ' g/m³ · ' : ''}≈ ${n(i.vent.liters ?? 0, 2)} L RAUS</span></div>` : '');
-  if (!o || !i) { hero.classList.remove('alarm'); if (active) document.title = '💨 Bau Lüftomator'; return; }
+  if (!o || !i) { hero.classList.remove('alarm'); if (active) document.title = '💨 Simons Bau Lüftomator'; return; }
   const delta = i.ah - o.ah, lvl = levelOf(delta, i.humidity, st), L = LEVEL[lvl], helps = delta >= st.moderate;
   hero.classList.toggle('alarm', lvl === 2 && !active);
   $('heroSub').textContent = `Raum: ${i.name} · Grün = nicht nötig · Gelb = lohnt sich · Rot = dringend lüften`;
@@ -355,7 +355,7 @@ function renderHero() {
   const mx = Math.max(i.ah, o.ah, 10) * 1.1, row = (lab, c, t, h, ah, dp) => `<tr><td><span class="lbl" style="--c:${c}">${lab}</span></td><td>${n(t)}<u>°C</u></td><td>${n(h, 0)}<u>%</u></td><td><b>${n(ah)}</b><u>g/m³</u></td><td>${n(dp)}<u>°C</u></td><td class="meter" style="--c:${c}"><div><i style="width:${Math.min(ah / mx, 1) * 100}%"></i></div></td></tr>`;
   $('cmp').innerHTML = `<table><tr><th></th><th>TEMP</th><th>REL. F.</th><th>ABS. FEUCHTE</th><th>TAUPUNKT</th><th></th></tr>${row('AUSSEN', C.out, o.t, o.h, o.ah, o.dp)}${row('INNEN', C.accent, i.temperature, i.humidity, i.ah, i.dp)}</table>`;
   $('hints').innerHTML = hints(o, i, lvl, delta).map(([c, s, t]) => `<li><b style="color:${c}">${s}</b><span>${esc(t)}</span></li>`).join('');
-  document.title = `${active ? '💨' : ['🟢', '🟡', '🔴'][lvl]} Bau Lüftomator`;
+  document.title = `${active ? '💨' : ['🟢', '🟡', '🔴'][lvl]} Simons Bau Lüftomator`;
 }
 /** Statt der Empfehlung: Lüftung läuft (Timer) bzw. Warten auf neue Messwerte beider Kanäle. */
 function renderVent(i) {
