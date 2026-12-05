@@ -100,7 +100,6 @@ table.log td.k{font-size:9.5px;font-weight:600}
 .bigblock .t{font:600 10px var(--mono);letter-spacing:.05em;color:var(--faint)}
 .bigblock .v{font:500 46px/1.12 var(--mono);white-space:nowrap}
 .bigblock .v small{font-size:15px;color:var(--dim);margin-left:6px}
-.bigblock.indoor .v span{color:var(--accent)}
 .bigblock .d{font:500 11px var(--mono);color:var(--dim);margin-top:4px}
 .bigblock .s{font:9.5px var(--mono);color:var(--faint)}
 .table{margin-top:16px;overflow-x:auto}
