@@ -376,7 +376,7 @@ function renderVent(i) {
   const end = (v.end || v.plannedEnd) * 1e3, le = i.lastE, left = Math.max(1, Math.ceil((v.until - now()) / 60e3));
   const ch = (name, nw, last) => `<div class="vch${nw ? ' ok' : ''}"><i></i><span>${name}</span>${nw ? 'NEU ' + tm(new Date(nw * 1e3)) : 'AUSSTEHEND' + (last ? ' · ZULETZT ' + tm(new Date(last)) : '')}</div>`;
   $('ventBox').innerHTML = `<div class="vhead cool">Frisch gelüftet</div><div class="vtimer"><span id="ventLeft" data-until="${v.until}">${left}</span><small>MIN RUHE</small></div>
-    <div class="vsub">GELÜFTET ${tm(new Date(t0))}–${tm(new Date(end))} · ${Math.max(1, Math.round((end - t0) / 60e3))} MIN · LÜFTEN NICHT NÖTIG BIS ${tm(new Date(v.until))}</div>
+    <div class="vsub">GELÜFTET ${tm(new Date(t0))}–${tm(new Date(end))} · ${Math.max(1, Math.round((end - t0) / 60e3))} MIN</div>
     <p class="msg">Gerade gelüftet – die Ampel bleibt bis ${tm(new Date(v.until))} grün. Die Wirkung wird ausgewertet, sobald der Sensor Temperatur und Feuchte neu gemeldet hat (oft erst nach rund einer Stunde).</p>
     ${v.pending ? `<div class="vchs">${ch('TEMPERATUR', v.tNew, le?.tRep)}${ch('FEUCHTE', v.hNew, le?.hRep)}</div>` : ventResult(v)}`;
 }
