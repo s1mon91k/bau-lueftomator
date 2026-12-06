@@ -4,7 +4,7 @@
 const SITE = { lat: 51.9436, lon: 6.8664, name: 'Südlohn' };
 const RADIUS_KM = 20, HISTORY_DAYS = 3;
 const GIST = { user: 's1mon91k', id: '7433e58e9ecf1b984d3b523854f375d6', file: 'bau-lueftomator.json' };
-const DEF = { moderate: 3.5, urgent: 8, rhCritical: 85, rhDry: 60 };
+const DEF = { moderate: 3.5, urgent: 8, rhCritical: 85, rhDry: 60, cooldown: 60 };
 const C = { vent: '#4f94ff', red: '#f5433d', yellow: '#d9a340', green: '#4dba7a', accent: '#6cb4d4', out: '#c3c8cf', text: '#e3e5e8', dim: '#8c929a', faint: '#5b616a', stroke: '#252a30', stroke2: '#3a4048', grid: 'rgba(255,255,255,.05)' };
 const LEVEL = [
   { key: 0, color: C.green, head: 'Lüften nicht nötig', short: 'Nicht nötig' },
@@ -224,12 +224,17 @@ function indoor() {
   // Lüftungsstatus aus der Mac-App; ohne Aktualisierung (Mac aus) nach 3 h verwerfen.
   let vent = g.vent || null;
   if (vent && now() - (vent.end || vent.plannedEnd) * 1e3 > 3 * H) vent = null;
-  if (vent?.phase === 'running' && now() > vent.plannedEnd * 1e3) vent = { ...vent, phase: 'measuring', end: vent.plannedEnd };
+  if (vent?.phase === 'running' && now() > vent.plannedEnd * 1e3) vent = { ...vent, phase: 'measuring', end: vent.plannedEnd, pending: true };
+  // Nach „Fenster zu“: Ruhezeit (grün, „Frisch gelüftet“), danach Ergebnis bzw. „Ergebnis folgt“ – auch ohne neuen Upload.
+  if (vent && vent.phase !== 'running') {
+    const until = (vent.end || vent.plannedEnd) * 1e3 + settings().cooldown * 60e3, pending = vent.phase === 'measuring' || !!vent.pending;
+    vent = { ...vent, until, pending, phase: now() < until ? 'cooldown' : pending ? 'measuring' : 'result' };
+  }
   if (vent?.phase === 'result' && now() - vent.end * 1e3 > 2 * H) vent = null;
   return { ...g.room, ah: le && now() - le.date < 30 * 60e3 ? le.ah : AH(g.room.temperature, g.room.humidity), dp: dew(g.room.temperature, g.room.humidity),
     entries, log, lastE: le, vent, last: g.room.lastReading ? +new Date(g.room.lastReading) : (le?.date ?? null) };
 }
-const ventActive = i => !!i?.vent && (i.vent.phase === 'running' || i.vent.phase === 'measuring');
+const ventActive = i => !!i?.vent && (i.vent.phase === 'running' || i.vent.phase === 'cooldown');
 function hints(o, i, lvl, delta) {
   const out = [], warmed = rhFrom(i.temperature, o.ah);
   if (delta > 0) out.push([lvl === 0 ? C.dim : C.green, '↯', `Außenluft auf ${n(i.temperature)} °C erwärmt hätte nur ${n(warmed, 0)} % rel. Feuchte.`]);
@@ -327,19 +332,21 @@ function renderHero() {
     + `<button class="hbtn" data-hist="in">↗ Verlauf anzeigen</button>`;
   else $('inBlock').innerHTML = `<div class="t">BAU JETZT · APPLE HOME</div><p class="faint small">Noch keine Bau-Werte – die Mac-App lädt sie alle 5 min hoch.</p>`;
   const hero = $('hero'), active = ventActive(i), stale = !!(i?.last && now() - i.last > 15 * 60e3);
-  hero.classList.toggle('vent', active);
   document.querySelector('.verdict').hidden = active; $('ventBox').hidden = !active;
   const light = $('light');
-  light.classList.toggle('vent', active); light.classList.toggle('run', active && i.vent.phase === 'running');
-  light.classList.toggle('wait', active && i.vent.phase === 'measuring'); light.classList.toggle('stale', stale && !active);
+  const running = active && i.vent.phase === 'running', cool = active && i.vent.phase === 'cooldown';
+  hero.classList.toggle('vent', running);
+  light.classList.toggle('vent', running); light.classList.toggle('run', running); light.classList.toggle('stale', stale && !active);
+  if (cool) for (const el of light.children) { el.className = +el.dataset.l === 0 ? 'on' : ''; el.style.setProperty('--c', LEVEL[+el.dataset.l].color); }
   if (active) renderVent(i);
   $('heroBanner').innerHTML = (stale ? `<div class="banner s">⚠ BAU-WERTE VERALTET · LETZTE MESSUNG ${dt(new Date(i.last))} (${age(i.last)})<span class="r">LÄUFT DIE MAC-APP? INTERNET?</span></div>` : '')
-    + (i?.vent?.phase === 'result' ? `<div class="banner v">≋ LETZTE LÜFTUNG ${tm(new Date(i.vent.start * 1e3))}–${tm(new Date(i.vent.end * 1e3))}<span class="r" style="color:${C.vent}">${i.vent.drop != null ? sg(-i.vent.drop, 2) + ' g/m³ · ' : ''}≈ ${n(i.vent.liters ?? 0, 2)} L RAUS</span></div>` : '');
-  if (!o || !i) { hero.classList.remove('alarm'); if (active) document.title = '💨 Simons Bau Lüftomator'; return; }
+    + (i?.vent?.phase === 'result' ? ventResult(i.vent) : '')
+    + (i?.vent?.phase === 'measuring' ? `<div class="banner v">≋ LETZTE LÜFTUNG ${tm(new Date(i.vent.start * 1e3))}–${tm(new Date(i.vent.end * 1e3))}<span class="r" style="color:${C.vent}">ERGEBNIS FOLGT MIT DEN NÄCHSTEN SENSORWERTEN</span></div>` : '');
+  if (!o || !i) { hero.classList.remove('alarm'); if (active) document.title = (running ? '💨' : '🟢') + ' Simons Bau Lüftomator'; return; }
   const delta = i.ah - o.ah, lvl = levelOf(delta, i.humidity, st), L = LEVEL[lvl], helps = delta >= st.moderate;
   hero.classList.toggle('alarm', lvl === 2 && !active);
   $('heroSub').textContent = `Raum: ${i.name} · Grün = nicht nötig · Gelb = lohnt sich · Rot = dringend lüften`;
-  for (const el of $('light').children) { const on = +el.dataset.l === lvl; el.className = on && !active ? 'on' + (lvl === 2 ? ' blink' : '') : ''; el.style.setProperty('--c', LEVEL[+el.dataset.l].color); }
+  if (!cool) for (const el of $('light').children) { const on = +el.dataset.l === lvl; el.className = on && !active ? 'on' + (lvl === 2 ? ' blink' : '') : ''; el.style.setProperty('--c', LEVEL[+el.dataset.l].color); }
   const hl = $('headline'); hl.textContent = lvl === 2 && !helps ? 'Feuchte kritisch!' : L.head; hl.style.color = L.color;
   const rhs = n(i.humidity, 0) + ' %';
   $('message').textContent = lvl === 2 && i.humidity < st.rhCritical ? `Sehr großes Trocknungspotenzial (Δ ${sg(delta)} g/m³) – jetzt kräftig querlüften. Jeder Kubikmeter Luftaustausch trägt rund ${n(delta, 0)} g Wasser hinaus.`
@@ -355,9 +362,9 @@ function renderHero() {
   const mx = Math.max(i.ah, o.ah, 10) * 1.1, row = (lab, c, t, h, ah, dp) => `<tr><td><span class="lbl" style="--c:${c}">${lab}</span></td><td>${n(t)}<u>°C</u></td><td>${n(h, 0)}<u>%</u></td><td><b>${n(ah)}</b><u>g/m³</u></td><td>${n(dp)}<u>°C</u></td><td class="meter" style="--c:${c}"><div><i style="width:${Math.min(ah / mx, 1) * 100}%"></i></div></td></tr>`;
   $('cmp').innerHTML = `<table><tr><th></th><th>TEMP</th><th>REL. F.</th><th>ABS. FEUCHTE</th><th>TAUPUNKT</th><th></th></tr>${row('AUSSEN', C.out, o.t, o.h, o.ah, o.dp)}${row('INNEN', C.accent, i.temperature, i.humidity, i.ah, i.dp)}</table>`;
   $('hints').innerHTML = hints(o, i, lvl, delta).map(([c, s, t]) => `<li><b style="color:${c}">${s}</b><span>${esc(t)}</span></li>`).join('');
-  document.title = `${active ? '💨' : ['🟢', '🟡', '🔴'][lvl]} Simons Bau Lüftomator`;
+  document.title = `${running ? '💨' : cool ? '🟢' : ['🟢', '🟡', '🔴'][lvl]} Simons Bau Lüftomator`;
 }
-/** Statt der Empfehlung: Lüftung läuft (Timer) bzw. Warten auf neue Messwerte beider Kanäle. */
+/** Statt der Empfehlung: Lüftung läuft (Timer) bzw. Ruhezeit „Frisch gelüftet“ mit Messstatus beider Kanäle. */
 function renderVent(i) {
   const v = i.vent, t0 = v.start * 1e3;
   if (v.phase === 'running') {
@@ -366,14 +373,19 @@ function renderVent(i) {
       <p class="msg">Ampel pausiert. Fenster ganz auf, am besten quer durchs Haus – 5 bis 15 Minuten reichen. Beenden mit „Fenster zu“ in der Mac-App.</p>`;
     return;
   }
-  const end = (v.end || v.plannedEnd) * 1e3, le = i.lastE;
+  const end = (v.end || v.plannedEnd) * 1e3, le = i.lastE, left = Math.max(1, Math.ceil((v.until - now()) / 60e3));
   const ch = (name, nw, last) => `<div class="vch${nw ? ' ok' : ''}"><i></i><span>${name}</span>${nw ? 'NEU ' + tm(new Date(nw * 1e3)) : 'AUSSTEHEND' + (last ? ' · ZULETZT ' + tm(new Date(last)) : '')}</div>`;
-  $('ventBox').innerHTML = `<div class="vhead">Warte auf neue Messwerte</div>
-    <div class="vsub">GELÜFTET ${tm(new Date(t0))}–${tm(new Date(end))} · ${Math.max(1, Math.round((end - t0) / 60e3))} MIN</div>
-    <p class="msg">Der Sensor meldet Temperatur und Feuchte getrennt und oft nur stündlich. Das Ergebnis erscheint, sobald beide nach dem Lüften neu gemeldet haben – bis dahin ist die Ampel pausiert.</p>
-    <div class="vchs">${ch('TEMPERATUR', v.tNew, le?.tRep)}${ch('FEUCHTE', v.hNew, le?.hRep)}</div>`;
+  $('ventBox').innerHTML = `<div class="vhead cool">Frisch gelüftet</div><div class="vtimer"><span id="ventLeft" data-until="${v.until}">${left}</span><small>MIN RUHE</small></div>
+    <div class="vsub">GELÜFTET ${tm(new Date(t0))}–${tm(new Date(end))} · ${Math.max(1, Math.round((end - t0) / 60e3))} MIN · LÜFTEN NICHT NÖTIG BIS ${tm(new Date(v.until))}</div>
+    <p class="msg">Gerade gelüftet – die Ampel bleibt bis ${tm(new Date(v.until))} grün. Die Wirkung wird ausgewertet, sobald der Sensor Temperatur und Feuchte neu gemeldet hat (oft erst nach rund einer Stunde).</p>
+    ${v.pending ? `<div class="vchs">${ch('TEMPERATUR', v.tNew, le?.tRep)}${ch('FEUCHTE', v.hNew, le?.hRep)}</div>` : ventResult(v)}`;
 }
-setInterval(() => { const el = $('ventTimer'), v = S.gist?.vent; if (el && v) el.textContent = mmss(now() - v.start * 1e3); }, 1000);
+const ventResult = v => `<div class="banner v">≋ LETZTE LÜFTUNG ${tm(new Date(v.start * 1e3))}–${tm(new Date(v.end * 1e3))}<span class="r" style="color:${C.vent}">${v.drop != null ? sg(-v.drop, 2) + ' g/m³ · ' : ''}≈ ${n(v.liters ?? 0, 2)} L RAUS</span></div>`;
+setInterval(() => {
+  const el = $('ventTimer'), v = S.gist?.vent; if (el && v) el.textContent = mmss(now() - v.start * 1e3);
+  const lf = $('ventLeft'); if (!lf || $('ventBox').hidden) return;
+  const ms = +lf.dataset.until - now(); if (ms <= 0) renderHero(); else lf.textContent = Math.ceil(ms / 60e3);
+}, 1000);
 function scaleBar(title, v, unit, lo, hi, bands, cap, dig) {
   const px = x => (Math.min(Math.max(x, lo), hi) - lo) / (hi - lo) * 100; let from = lo, segs = '';
   for (const [to, c] of bands) { segs += `<div class="seg3" style="left:${px(from)}%;width:${px(to) - px(from)}%;background:${c}66"></div>`; from = to; }

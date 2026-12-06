@@ -74,10 +74,11 @@ select{font:500 10.5px var(--mono);background:var(--inset);color:var(--accent);b
 @media (prefers-reduced-motion:reduce){.light.vent i{animation:none!important;background:rgba(79,148,255,.45)}}
 .light.stale{opacity:.35}
 .ventbox .vhead{font-size:clamp(26px,3.2vw,36px);font-weight:700;line-height:1.1;margin-bottom:10px;color:var(--vent)}
+.ventbox .vhead.cool{color:var(--green)}
 .ventbox .vtimer{font:500 46px/1.1 var(--mono)}
 .ventbox .vtimer small{font-size:15px;color:var(--dim);margin-left:6px}
 .ventbox .vsub{font:11px var(--mono);color:var(--dim);margin:6px 0 10px}
-.vchs{background:var(--inset);border:1px solid rgba(79,148,255,.3);border-radius:4px;padding:10px 12px;display:grid;gap:6px;max-width:440px}
+.vchs{background:var(--inset);border:1px solid var(--stroke);border-radius:4px;padding:10px 12px;display:grid;gap:6px;max-width:440px}
 .vch{font:500 11px var(--mono);color:var(--faint);display:flex;gap:8px;align-items:center}
 .vch span{width:96px;color:var(--text)}
 .vch i{width:9px;height:9px;border-radius:50%;border:1.5px dashed var(--faint);animation:blink 1.6s ease-in-out infinite}
